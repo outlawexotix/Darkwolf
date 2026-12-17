@@ -49,9 +49,10 @@ with ThreadPoolExecutor(max_workers=12) as pool:
 if missing:
     print('Missing GN runtime files:', *missing[:30], sep='\n', file=sys.stderr)
     raise SystemExit(f'{len(missing)} files missing. Build the chrome target before staging.')
-for name in ('chrome.exe','chrome.dll','chrome_elf.dll','resources.pak','icudtl.dat','Darkwolf.exe'):
+for name in ('chrome.exe','chrome.dll','chrome_elf.dll','resources.pak','icudtl.dat','Darkwolf.exe','darkwolf-updater.exe'):
     if not (OUT/name).is_file(): raise SystemExit(f'Missing required build output: {name}')
 shutil.copy2(OUT/'Darkwolf.exe',stage/'Darkwolf.exe')
+shutil.copy2(OUT/'darkwolf-updater.exe',stage/'darkwolf-updater.exe')
 shutil.copy2(ROOT/'assets/darkwolf.ico',stage/'darkwolf.ico')
 shutil.copytree(ROOT/'licenses',stage/'licenses')
 shutil.copy2(ROOT/'docs/THIRD_PARTY_NOTICES.md',stage/'THIRD_PARTY_NOTICES.md')
@@ -72,4 +73,8 @@ shutil.copy2(ROOT/'darkwolf/mcp-bridge/target/release/darkwolf-mcp.exe', mcp/'da
 shutil.copy2(ROOT/'docs/MCP.md', mcp/'README.md')
 subprocess.run([sys.executable,str(ROOT/'scripts/set-windows-icon.py'),str(stage/'chrome.exe'),
                 str(ROOT/'assets/darkwolf.ico'),'--chromium'],check=True)
+subprocess.run([sys.executable,str(ROOT/'scripts/set-windows-icon.py'),str(stage/'chrome.dll'),
+                str(ROOT/'assets/darkwolf.ico'),'--chromium-dll'],check=True)
+subprocess.run([sys.executable,str(ROOT/'scripts/verify-windows-icons.py'),str(stage),
+                str(ROOT/'assets/darkwolf.ico')],check=True)
 print(f'Staged {len(paths)} runtime entries at {stage}',flush=True)

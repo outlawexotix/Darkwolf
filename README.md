@@ -5,14 +5,14 @@
 # Darkwolf
 
 Darkwolf is an independent Windows desktop browser built on Chromium. Its
-spatial workspace organizes open web tabs into an interactive 3D view, with
-extension management and a Rust-backed, provider-configurable page comparison agent.
+native spatial shell places live web tabs on an interactive orbit, with
+Chromium navigation, extension management and a Rust-backed AI companion.
 
-**Current release: 0.1.0 Preview.** The spatial workspace displays tab previews
-and controls. Live websites open in Chromium's normal content area. The
-WOLF-AI companion can compare two selected pages after you review and approve
-the outgoing request. It supports OpenAI, Anthropic and OpenAI-compatible
-streaming endpoints.
+The 0.1.1 preview introduces the native spatial shell. The 0.1.0 installer
+contains the earlier Chromium interface. The companion supports OpenAI,
+Anthropic, Google Gemini and OpenAI-compatible endpoints. Google Antigravity
+can propose tasks through the local MCP bridge. See
+[MCP setup](docs/MCP.md#google-antigravity).
 
 ## Install
 
@@ -20,6 +20,10 @@ streaming endpoints.
    [Releases](https://github.com/outlawexotix/Darkwolf/releases).
 2. Run it and choose an installation folder on a writable drive.
 3. Launch **Darkwolf** from the desktop or Start menu shortcut.
+
+Use **Darkwolf Updates** in the Start menu to check GitHub, download a newer
+installer and open Setup after its SHA-256 digest is verified. See the
+[update guide](docs/INSTALLATION.md#updates).
 
 The installer runs per user and adds an entry to Windows Installed apps.
 Uninstall there to remove the application. Your browser profile remains in
@@ -29,22 +33,23 @@ before running it.
 
 ## Explore
 
-- Open the spatial workspace from the browser menu or launch Darkwolf.
-- Drag the background to orbit, pan and zoom. Grab and toss panels in 3D view.
-- Select a tab card to inspect its origin and switch to the live tab.
-- Filter tabs by title, origin, pinned state or group. Use list view for a
-  simpler layout.
-- Open **Extensions & plugins** to inspect installed extensions and open
-  Chromium's extension manager. Extension availability depends on Chromium
-  and store compatibility.
-- Use bookmarks, history and settings through the workspace controls.
-- In **WOLF-AI Companion**, choose **Open agent**, select two tabs, and enter your provider,
-  model and prompt. Review the exact request and destination before sending.
-  Provider usage may incur charges. Use **Stop** to cancel an active request.
+- Enter an address in the native bar or press Ctrl+L.
+- Drag a panel header and release to toss the orbit. Use the orbit buttons to
+  step through panels and select a panel to bring it forward.
+- Use **Menu** for bookmarks, history, downloads, extensions and settings.
+  **Show standard browser controls** restores Chromium's regular controls,
+  including its extension toolbar.
+- In **Darkwolf Agent**, select a provider and model, enter a prompt and optionally
+  select web tabs. Google Gemini uses a Gemini Developer API key and model ID.
+  Review the exact request and destination before sending.
+  Provider usage may incur charges. Use **Cancel** to stop an active request.
+  The agent can review page content and open approved links. Autonomous page
+  clicking and typing are still in development.
 - Save an endpoint-scoped key to Windows Credential Manager only if you
   choose. The installer also includes an opt-in native messaging example.
-- Pair a local MCP client to propose comparison tasks for the two selected
-  tabs. Local review and approval remain required. See [MCP setup](docs/MCP.md).
+- Open the legacy workspace at `chrome://darkwolf/` to pair a local MCP client
+  for comparison proposals. Local review and approval remain required.
+  See [MCP setup](docs/MCP.md).
 
 See [workspace controls](darkwolf/browser/README.md) and
 [installation and troubleshooting](docs/INSTALLATION.md).
@@ -74,12 +79,13 @@ from this repository.
 
 | Path | Purpose |
 | --- | --- |
-| `darkwolf/browser/` | Chromium integration and spatial WebUI |
+| `darkwolf/browser/` | Native Chromium spatial shell, agent panel and legacy WebUI |
 | `darkwolf/webui/` | Standalone workspace preview and browser tests |
 | `darkwolf/agent/` | Rust agent policy and approval state machine |
-| `darkwolf/providers/` | OpenAI and Anthropic protocol codecs |
+| `darkwolf/providers/` | OpenAI, Anthropic and Gemini protocol codecs |
 | `darkwolf/extensions/`, `darkwolf/native-host/` | Opt-in native messaging example |
 | `darkwolf/launcher/` | Windows launcher |
+| `darkwolf/updater/` | Windows update checking, download and installation |
 | `installer/`, `scripts/` | Build and installer tooling |
 | `docs/` | Design, analysis and verification material |
 

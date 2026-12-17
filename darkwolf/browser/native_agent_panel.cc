@@ -1,0 +1,624 @@
+#include "darkwolf/browser/native_agent_panel.h"
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/page_navigator.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "content/public/browser/web_contents.h"
+#include "darkwolf/browser/agent_credentials.h"
+#include "darkwolf/browser/agent_endpoints.h"
+#include "darkwolf/browser/agent_session.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/color/color_id.h"
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/font_list.h"
+#include "ui/base/models/combobox_model.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/window_open_disposition.h"
+#include "ui/base/ime/text_input_type.h"
+#include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/native_theme/native_theme.h"
+#include "ui/views/background.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/border.h"
+#include "ui/views/controls/button/checkbox.h"
+#include "ui/views/controls/button/md_text_button.h"
+#include "ui/views/controls/combobox/combobox.h"
+#include "ui/views/controls/label.h"
+#include "ui/views/controls/scroll_view.h"
+#include "ui/views/controls/textarea/textarea.h"
+#include "ui/views/controls/textfield/textfield.h"
+#include "ui/views/layout/box_layout.h"
+#include "ui/views/view.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+
+namespace darkwolf {
+namespace {
+
+constexpr SkColor kBackground = SkColorSetRGB(9, 15, 24);
+constexpr SkColor kPanel = SkColorSetRGB(18, 30, 41);
+constexpr SkColor kEdge = SkColorSetRGB(49, 110, 107);
+constexpr SkColor kAccent = SkColorSetRGB(112, 230, 194);
+constexpr SkColor kText = SkColorSetRGB(230, 244, 241);
+constexpr SkColor kMuted = SkColorSetRGB(144, 171, 176);
+
+bool UseSystemContrast(const views::View& view) {
+  return view.GetNativeTheme()->forced_colors() !=
+         ui::ColorProviderKey::ForcedColors::kNone;
+}
+
+std::unique_ptr<views::Label> MakeLabel(std::u16string_view text = {}) {
+  auto label = std::make_unique<views::Label>(text);
+  label->SetBackgroundColor(kPanel);
+  label->SetEnabledColor(kText);
+  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  return label;
+}
+
+template <typename T>
+class DarkField : public T {
+ public:
+  DarkField() {
+    this->SetBackgroundColor(kBackground);
+    this->SetBorder(views::CreatePaddedBorder(
+        views::CreateRoundedRectBorder(1, 7, kEdge), gfx::Insets::VH(4, 7)));
+  }
+
+  void OnThemeChanged() override {
+    T::OnThemeChanged();
+    if (UseSystemContrast(*this)) {
+      this->SetBackgroundColor(std::nullopt);
+      this->SetBorder(views::CreatePaddedBorder(
+          views::CreateRoundedRectBorder(1, 7, ui::kColorFocusableBorderUnfocused),
+          gfx::Insets::VH(4, 7)));
+      return;
+    }
+    this->SetBackgroundColor(kBackground);
+    this->SetBorder(views::CreatePaddedBorder(
+        views::CreateRoundedRectBorder(1, 7, kEdge), gfx::Insets::VH(4, 7)));
+    this->SetColor(kText);
+  }
+};
+
+// The native combobox still handles selection, keyboard input and accessibility.
+class DarkCombobox : public views::Combobox {
+ public:
+  DarkCombobox() = default;
+  explicit DarkCombobox(std::unique_ptr<ui::ComboboxModel> model)
+      : views::Combobox(std::move(model)) {}
+
+  void OnPaint(gfx::Canvas* canvas) override {
+    if (UseSystemContrast(*this)) {
+      views::Combobox::OnPaint(canvas);
+      return;
+    }
+    // Retain the native focus ring and menu while painting the closed control.
+    OnPaintBackground(canvas);
+    OnPaintBorder(canvas);
+    const auto index = GetSelectedIndex();
+    if (index && GetModel() && *index < GetModel()->GetItemCount()) {
+      gfx::Rect text_bounds(10, 0, std::max(0, width() - 36), height());
+      canvas->DrawStringRectWithFlags(GetModel()->GetItemAt(*index), GetFontList(),
+          GetEnabledInViewsSubtree() ? kText : kMuted, text_bounds,
+          gfx::Canvas::TEXT_ALIGN_LEFT);
+    }
+    const int x = width() - 17;
+    const int y = height() / 2;
+    canvas->DrawLine(gfx::Point(x - 4, y - 2), gfx::Point(x, y + 2), kAccent);
+    canvas->DrawLine(gfx::Point(x, y + 2), gfx::Point(x + 4, y - 2), kAccent);
+  }
+
+  void OnThemeChanged() override {
+    views::Combobox::OnThemeChanged();
+    if (UseSystemContrast(*this)) {
+      SetBackgroundColorId(ui::kColorComboboxBackground);
+      SetBorder(views::CreateRoundedRectBorder(1, 7,
+                                               ui::kColorComboboxContainerOutline));
+      return;
+    }
+    SetBackground(views::CreateRoundedRectBackground(kBackground, 7));
+    SetBorder(views::CreateRoundedRectBorder(1, 7, kEdge));
+  }
+};
+
+// AddChildView uses the public Views metadata of the base control types.
+std::unique_ptr<views::Textfield> MakeField() {
+  return std::make_unique<DarkField<views::Textfield>>();
+}
+
+std::unique_ptr<views::Textarea> MakeTextArea() {
+  return std::make_unique<DarkField<views::Textarea>>();
+}
+
+std::unique_ptr<views::Combobox> MakeCombo(
+    std::unique_ptr<ui::ComboboxModel> model = nullptr) {
+  if (model) return std::make_unique<DarkCombobox>(std::move(model));
+  return std::make_unique<DarkCombobox>();
+}
+
+std::unique_ptr<views::MdTextButton> MakeButton(
+    base::RepeatingClosure callback, std::u16string_view text, bool primary = false) {
+  auto button = std::make_unique<views::MdTextButton>(std::move(callback), text);
+  button->SetBgColorOverride(primary ? kAccent : kPanel);
+  button->SetStrokeColorOverride(primary ? kAccent : kEdge);
+  button->SetEnabledTextColors(primary ? kBackground : kText);
+  button->SetCornerRadius(8);
+  return button;
+}
+
+class StringListModel : public ui::ComboboxModel {
+ public:
+  explicit StringListModel(std::vector<std::u16string> items)
+      : items_(std::move(items)) {}
+  size_t GetItemCount() const override { return items_.size(); }
+  std::u16string GetItemAt(size_t index) const override { return items_[index]; }
+
+ private:
+  std::vector<std::u16string> items_;
+};
+
+std::unique_ptr<ui::ComboboxModel> Strings(std::vector<std::u16string> items) {
+  return std::make_unique<StringListModel>(std::move(items));
+}
+
+std::string Text(views::Textfield* field) {
+  auto text = base::UTF16ToUTF8(field->GetText());
+  return std::string(base::TrimWhitespaceASCII(text, base::TRIM_ALL));
+}
+
+// All interaction stays in browser-owned Views. The session independently
+// revalidates the exact documents and active window before every operation.
+class NativeAgentPanel : public views::View {
+ public:
+  explicit NativeAgentPanel(BrowserWindowInterface& window)
+      : window_(window.GetWeakPtr()), session_(window) {
+    SetBackground(views::CreateSolidBackground(kBackground));
+    GetViewAccessibility().SetRole(ax::mojom::Role::kPane);
+    SetAccessibleName(u"Darkwolf Agent");
+    SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical))->SetDefaultFlex(1);
+    auto* scroll = AddChildView(std::make_unique<views::ScrollView>());
+    scroll->SetBackground(views::CreateSolidBackground(kBackground));
+    auto content = std::make_unique<views::View>();
+    content->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
+    content->SetBackground(views::CreateSolidBackground(kPanel));
+    content->SetBorder(views::CreateRoundedRectBorder(1, 10, kEdge));
+    auto* root = scroll->SetContents(std::move(content));
+
+    auto* heading = root->AddChildView(MakeLabel(u"Darkwolf Agent"));
+    heading->SetEnabledColor(kAccent);
+    heading->SetFontList(heading->font_list().Derive(5, gfx::Font::NORMAL,
+                                                    gfx::Font::Weight::MEDIUM));
+    auto* intro = root->AddChildView(MakeLabel(
+        u"Ask your chosen provider. Add web pages only when you want to share them."));
+    intro->SetMultiLine(true);
+    intro->SetEnabledColor(kMuted);
+    config_ = root->AddChildView(std::make_unique<views::View>());
+    config_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 8));
+    config_->AddChildView(MakeLabel(u"Provider"));
+    provider_ = config_->AddChildView(MakeCombo(
+        Strings({u"OpenAI", u"Gemini", u"Anthropic", u"OpenAI-compatible"})));
+    provider_->SetCallback(base::BindRepeating(&NativeAgentPanel::ProviderChanged,
+                                               base::Unretained(this)));
+    provider_->SetTooltipTextAndAccessibleName(u"Agent provider");
+    config_->AddChildView(MakeLabel(u"Model"));
+    model_ = config_->AddChildView(MakeField());
+    model_->SetPlaceholderText(u"Provider model name");
+    model_->SetAccessibleName(u"Provider model name");
+    endpoint_label_ = config_->AddChildView(MakeLabel(u"Endpoint"));
+    endpoint_ = config_->AddChildView(MakeField());
+    endpoint_->SetAccessibleName(u"Provider endpoint");
+    config_->AddChildView(MakeLabel(u"API key"));
+    key_ = config_->AddChildView(MakeField());
+    key_->SetTextInputType(ui::TEXT_INPUT_TYPE_PASSWORD);
+    key_->SetPlaceholderText(u"Enter API key");
+    key_->SetAccessibleName(u"Provider API key");
+    saved_ = config_->AddChildView(std::make_unique<views::Checkbox>(
+        u"Use saved key"));
+    saved_->SetEnabledTextColors(kText);
+    auto* keys = config_->AddChildView(std::make_unique<views::View>());
+    keys->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+    keys->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::SaveKey, base::Unretained(this)),
+        u"Save key"));
+    keys->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::DeleteKey, base::Unretained(this)),
+        u"Remove saved key"));
+    config_->AddChildView(MakeLabel(u"Context page (optional)"));
+    first_ = config_->AddChildView(MakeCombo());
+    first_->SetTooltipTextAndAccessibleName(u"Context page");
+    config_->AddChildView(MakeLabel(u"Second page (optional)"));
+    second_ = config_->AddChildView(MakeCombo());
+    second_->SetTooltipTextAndAccessibleName(u"Second context page");
+    config_->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::Refresh, base::Unretained(this)),
+        u"Refresh tabs"));
+    config_->AddChildView(MakeLabel(u"Task"));
+    prompt_ = config_->AddChildView(MakeTextArea());
+    prompt_->SetPlaceholderText(u"Ask the agent or describe a task");
+    prompt_->SetAccessibleName(u"Agent task");
+    prompt_->SetPreferredSize(gfx::Size(280, 90));
+    continue_ = config_->AddChildView(std::make_unique<views::Checkbox>(
+        u"Include the previous exchange"));
+    continue_->SetEnabledTextColors(kText);
+    continue_->SetEnabled(false);
+    config_->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::Prepare, base::Unretained(this)),
+        u"Prepare review", true));
+    status_ = root->AddChildView(MakeLabel());
+    status_->SetMultiLine(true);
+    status_->SetEnabledColor(kAccent);
+    review_ = root->AddChildView(std::make_unique<views::View>());
+    review_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+    destination_ = review_->AddChildView(MakeTextArea());
+    destination_->SetReadOnly(true);
+    destination_->SetAccessibleName(u"Request destination");
+    destination_->SetPreferredSize(gfx::Size(280, 54));
+    outbound_ = review_->AddChildView(MakeTextArea());
+    outbound_->SetReadOnly(true);
+    outbound_->SetAccessibleName(u"Exact outgoing request");
+    outbound_->SetPreferredSize(gfx::Size(280, 190));
+    auto* actions = review_->AddChildView(std::make_unique<views::View>());
+    actions->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+    actions->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::Approve, base::Unretained(this)),
+        u"Send request", true));
+    cancel_ = root->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::Cancel, base::Unretained(this)),
+        u"Cancel"));
+    result_ = root->AddChildView(MakeTextArea());
+    result_->SetReadOnly(true);
+    result_->SetAccessibleName(u"Agent response");
+    result_->SetPreferredSize(gfx::Size(280, 190));
+    link_ = root->AddChildView(MakeTextArea());
+    link_->SetReadOnly(true);
+    link_->SetAccessibleName(u"Proposed destination");
+    link_->SetPreferredSize(gfx::Size(280, 60));
+    open_link_ = root->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::OpenLink, base::Unretained(this)),
+        u"Open reviewed link in new tab"));
+    new_request_ = root->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::NewRequest, base::Unretained(this)),
+        u"New request"));
+    review_->SetVisible(false);
+    cancel_->SetVisible(false);
+    result_->SetVisible(false);
+    link_->SetVisible(false);
+    open_link_->SetVisible(false);
+    new_request_->SetVisible(false);
+    ProviderChanged();
+    Refresh();
+  }
+
+  ~NativeAgentPanel() override {
+    weak_factory_.InvalidateWeakPtrs();
+    timer_.Stop();
+    session_.Stop();
+    AgentCredentials::Clear(last_prompt_);
+    AgentCredentials::Clear(last_output_);
+    AgentCredentials::Clear(pending_prompt_);
+  }
+
+  void Suspend() {
+    const auto state = session_.GetStatus()->state;
+    if (state == "preparing" || state == "review" || state == "running") {
+      Cancel();
+    }
+    key_->SetText(u"");
+  }
+
+ private:
+  std::string Provider() const {
+    switch (provider_->GetSelectedIndex().value_or(0)) {
+      case 0: return "openai";
+      case 1: return "gemini";
+      case 2: return "anthropic";
+      default: return "openai-compatible";
+    }
+  }
+
+  std::string Endpoint() const {
+    const auto provider = Provider();
+    if (provider == "openai") return "https://api.openai.com/v1/chat/completions";
+    if (provider == "anthropic") return "https://api.anthropic.com/v1/messages";
+    if (provider == "gemini") {
+      const auto model = Text(model_);
+      return IsGeminiModel(model) ? std::string(kGeminiPrefix) + model +
+                                     std::string(kGeminiSuffix) : "";
+    }
+    return Text(endpoint_);
+  }
+
+  void ProviderChanged() {
+    const auto provider = Provider();
+    const bool custom = provider == "openai-compatible";
+    endpoint_label_->SetVisible(custom);
+    endpoint_->SetVisible(custom);
+    key_->SetText(u"");
+    saved_->SetChecked(false);
+  }
+
+  void Refresh() {
+    documents_.clear();
+    std::vector<std::u16string> names = {u"Select a tab"};
+    if (window_ && window_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+      auto* strip = window_->GetTabStripModel();
+      auto* active = strip ? strip->GetActiveWebContents() : nullptr;
+      if (active && !active->GetBrowserContext()->IsOffTheRecord()) {
+        for (int i = 0; i < strip->count(); ++i) {
+          auto* contents = strip->GetWebContentsAt(i);
+          auto* frame = contents->GetPrimaryMainFrame();
+          if (contents->GetBrowserContext() != active->GetBrowserContext() ||
+              contents->GetController().GetPendingEntry() || frame->IsErrorDocument() ||
+              !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+              frame->GetLastCommittedOrigin().opaque()) continue;
+          documents_.push_back(frame->GetWeakDocumentPtr());
+          names.push_back(contents->GetTitle() + u" — " +
+              base::UTF8ToUTF16(frame->GetLastCommittedOrigin().Serialize()));
+        }
+      }
+    }
+    first_->SetOwnedModel(Strings(names));
+    second_->SetOwnedModel(Strings(std::move(names)));
+    first_->SetSelectedIndex(0);
+    second_->SetSelectedIndex(0);
+    status_->SetText(documents_.empty() ? u"No web pages available. You can still ask a question."
+                                      : u"Choose pages to share, or ask without pages.");
+  }
+
+  void SaveKey() {
+    auto key = base::UTF16ToUTF8(key_->GetText());
+    if (key.empty()) {
+      status_->SetText(u"Enter a key and the provider endpoint first.");
+      return;
+    }
+    session_.SaveCredential(Provider(), Endpoint(), key,
+        base::BindOnce(&NativeAgentPanel::KeyChanged, weak_factory_.GetWeakPtr(), true));
+    AgentCredentials::Clear(key);
+    key_->SetText(u"");
+  }
+
+  void DeleteKey() {
+    session_.DeleteCredential(Provider(), Endpoint(),
+        base::BindOnce(&NativeAgentPanel::KeyChanged, weak_factory_.GetWeakPtr(), false));
+  }
+
+  void KeyChanged(bool saved, bool ok) {
+    status_->SetText(ok ? (saved ? u"Key saved for this endpoint." : u"Saved key removed.")
+                        : u"Could not change the saved key. Check the endpoint and key.");
+  }
+
+  void Prepare() {
+    auto a = first_->GetSelectedIndex().value_or(0);
+    auto b = second_->GetSelectedIndex().value_or(0);
+    if ((a && a == b) || a > documents_.size() || b > documents_.size()) {
+      status_->SetText(u"Select different pages or leave them unselected.");
+      return;
+    }
+    std::vector<content::WeakDocumentPtr> selected;
+    if (a) selected.push_back(documents_[a - 1]);
+    if (b) selected.push_back(documents_[b - 1]);
+    auto key = base::UTF16ToUTF8(key_->GetText());
+    auto prompt = base::UTF16ToUTF8(prompt_->GetText());
+    if (continue_->GetChecked()) {
+      auto combined = "Previous user: " + last_prompt_ + "\nPrevious assistant: " +
+                      last_output_ + "\nUser: " + prompt;
+      if (combined.size() > 8000) {
+        status_->SetText(u"The previous exchange is too long to include. Start a new request.");
+        AgentCredentials::Clear(key);
+        AgentCredentials::Clear(prompt);
+        AgentCredentials::Clear(combined);
+        return;
+      }
+      pending_prompt_ = prompt;
+      AgentCredentials::Clear(prompt);
+      prompt = std::move(combined);
+    } else {
+      pending_prompt_ = prompt;
+    }
+    config_->SetEnabled(false);
+    config_->SetVisible(false);
+    cancel_->SetVisible(true);
+    result_->SetText(u"");
+    result_->SetVisible(false);
+    link_url_ = GURL();
+    link_->SetVisible(false);
+    open_link_->SetVisible(false);
+    status_->SetText(u"Preparing the request for review…");
+    session_.Prepare(std::move(selected), Provider(), Endpoint(), Text(model_), key,
+        saved_->GetChecked(), prompt,
+        base::BindOnce(&NativeAgentPanel::Prepared, weak_factory_.GetWeakPtr()));
+    AgentCredentials::Clear(key);
+    AgentCredentials::Clear(prompt);
+    key_->SetText(u"");
+  }
+
+  void Prepared(bool ok, const std::string& id, const std::string& body,
+                const std::string& error) {
+    if (!ok) {
+      Finish(error.empty() ? u"Unable to prepare the request." : base::UTF8ToUTF16(error));
+      return;
+    }
+    review_id_ = id;
+    destination_->SetText(u"Destination\n" + base::UTF8ToUTF16(Endpoint()));
+    outbound_->SetText(base::UTF8ToUTF16(body));
+    review_->SetVisible(true);
+    status_->SetText(u"Review the exact request below before sending.");
+    StartPolling();
+  }
+
+  void Approve() {
+    if (review_id_.empty()) return;
+    auto id = std::exchange(review_id_, {});
+    review_->SetVisible(false);
+    outbound_->SetText(u"");
+    timer_.Stop();
+    status_->SetText(u"Sending the approved request…");
+    session_.Approve(id, base::BindOnce(&NativeAgentPanel::Approved,
+                                         weak_factory_.GetWeakPtr()));
+  }
+
+  void Approved(bool ok, const std::string& error) {
+    if (!ok) {
+      Finish(error.empty() ? u"The request was denied." : base::UTF8ToUTF16(error));
+      return;
+    }
+    StartPolling();
+  }
+
+  void StartPolling() {
+    timer_.Start(FROM_HERE, base::Milliseconds(500), this, &NativeAgentPanel::Poll);
+  }
+
+  void Poll() {
+    auto status = session_.GetStatus();
+    if (status->state == "review" || status->state == "running" ||
+        status->state == "preparing") return;
+    if (status->state == "completed") {
+      AgentCredentials::Clear(last_prompt_);
+      AgentCredentials::Clear(last_output_);
+      last_prompt_ = std::move(pending_prompt_);
+      last_output_ = status->output;
+      continue_->SetEnabled(true);
+      continue_->SetChecked(false);
+      result_->SetText(base::UTF8ToUTF16(status->output));
+      result_->SetVisible(true);
+      OfferLink(status->output);
+      Finish(u"Request completed.", false);
+      new_request_->SetVisible(true);
+    } else {
+      Finish(status->error.empty() ? u"The request stopped." : base::UTF8ToUTF16(status->error));
+    }
+  }
+
+  // Display a provider-suggested URL for a separate user action. The model
+  // cannot navigate the browser by placing a link in its response.
+  void OfferLink(const std::string& output) {
+    size_t start = output.find("https://");
+    const size_t http = output.find("http://");
+    if (http != std::string::npos && (start == std::string::npos || http < start)) start = http;
+    if (start == std::string::npos) return;
+    size_t end = output.find_first_of(" \t\r\n<>\"'`)", start);
+    if (end == std::string::npos) end = output.size();
+    if (end - start > 2048) return;
+    GURL candidate(output.substr(start, end - start));
+    if (!candidate.is_valid() || !candidate.SchemeIsHTTPOrHTTPS() ||
+        candidate.has_username() || candidate.has_password()) return;
+    link_url_ = candidate;
+    link_->SetText(u"Proposed destination\n" + base::UTF8ToUTF16(candidate.spec()));
+    link_->SetVisible(true);
+    open_link_->SetVisible(true);
+  }
+
+  void OpenLink() {
+    if (!window_ || !window_->IsActive() || !link_url_.is_valid() ||
+        !link_url_.SchemeIsHTTPOrHTTPS() || link_url_.has_username() ||
+        link_url_.has_password()) return;
+    auto* strip = window_->GetTabStripModel();
+    auto* contents = strip ? strip->GetActiveWebContents() : nullptr;
+    if (!contents) return;
+    auto params = content::OpenURLParams::CreateBrowserInitiated(
+        link_url_, WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
+    contents->OpenURL(params, {});
+  }
+
+  void NewRequest() {
+    config_->SetVisible(true);
+    prompt_->SetText(u"");
+    result_->SetText(u"");
+    result_->SetVisible(false);
+    link_->SetText(u"");
+    link_->SetVisible(false);
+    open_link_->SetVisible(false);
+    new_request_->SetVisible(false);
+    link_url_ = GURL();
+    status_->SetText(u"Enter a task or ask a follow-up question.");
+  }
+
+  void Finish(std::u16string message, bool show_config = true) {
+    timer_.Stop();
+    review_id_.clear();
+    AgentCredentials::Clear(pending_prompt_);
+    outbound_->SetText(u"");
+    review_->SetVisible(false);
+    cancel_->SetVisible(false);
+    config_->SetEnabled(true);
+    config_->SetVisible(show_config);
+    status_->SetText(message);
+  }
+
+  void Cancel() {
+    weak_factory_.InvalidateWeakPtrs();
+    session_.Stop();
+    Finish(u"Request canceled.");
+  }
+
+  base::WeakPtr<BrowserWindowInterface> window_;
+  AgentSession session_;
+  std::vector<content::WeakDocumentPtr> documents_;
+  raw_ptr<views::View> config_ = nullptr;
+  raw_ptr<views::View> review_ = nullptr;
+  raw_ptr<views::Combobox> provider_ = nullptr;
+  raw_ptr<views::Combobox> first_ = nullptr;
+  raw_ptr<views::Combobox> second_ = nullptr;
+  raw_ptr<views::Textfield> model_ = nullptr;
+  raw_ptr<views::Textfield> endpoint_ = nullptr;
+  raw_ptr<views::Textfield> key_ = nullptr;
+  raw_ptr<views::Checkbox> saved_ = nullptr;
+  raw_ptr<views::Checkbox> continue_ = nullptr;
+  raw_ptr<views::Label> endpoint_label_ = nullptr;
+  raw_ptr<views::Textarea> prompt_ = nullptr;
+  raw_ptr<views::Textarea> outbound_ = nullptr;
+  raw_ptr<views::Textarea> result_ = nullptr;
+  raw_ptr<views::Label> status_ = nullptr;
+  raw_ptr<views::Textarea> destination_ = nullptr;
+  raw_ptr<views::Textarea> link_ = nullptr;
+  raw_ptr<views::MdTextButton> open_link_ = nullptr;
+  raw_ptr<views::MdTextButton> new_request_ = nullptr;
+  raw_ptr<views::MdTextButton> cancel_ = nullptr;
+  std::string review_id_;
+  std::string last_prompt_, last_output_, pending_prompt_;
+  GURL link_url_;
+  base::RepeatingTimer timer_;
+  base::WeakPtrFactory<NativeAgentPanel> weak_factory_{this};
+};
+
+}  // namespace
+
+std::unique_ptr<views::View> CreateNativeAgentPanel(BrowserWindowInterface* window) {
+  CHECK(window);
+  return std::make_unique<NativeAgentPanel>(*window);
+}
+
+void SuspendNativeAgentPanel(views::View* panel) {
+  if (panel) {
+    static_cast<NativeAgentPanel*>(panel)->Suspend();
+  }
+}
+
+}  // namespace darkwolf

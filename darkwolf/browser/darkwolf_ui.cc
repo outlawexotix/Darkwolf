@@ -10,6 +10,12 @@
 #include <vector>
 
 #include "base/feature_list.h"
+#include "base/base_paths.h"
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/path_service.h"
+#include "base/process/launch.h"
+#include "base/process/process.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
@@ -192,6 +198,18 @@ class DarkwolfUI::OverviewHandler final : public mojom::TabOverview {
   }
 
   void OpenTool(const std::string& tool, OpenToolCallback callback) override {
+    if (tool == "updates") {
+      base::FilePath directory;
+      if (!Owner() || !web_ui_->GetRenderFrameHost()->ConsumeTransientUserActivation() ||
+          !base::PathService::Get(base::DIR_EXE, &directory)) {
+        std::move(callback).Run(false);
+        return;
+      }
+      base::CommandLine command(directory.AppendASCII("darkwolf-updater.exe"));
+      auto process = base::LaunchProcess(command, base::LaunchOptions());
+      std::move(callback).Run(process.IsValid());
+      return;
+    }
     static constexpr std::pair<const char*, const char*> kTools[] = {
         {"history", "chrome://history/"},
         {"bookmarks", "chrome://bookmarks/"},
@@ -310,14 +328,22 @@ class DarkwolfUI::OverviewHandler final : public mojom::TabOverview {
 
   void StartAgentPairing(const std::vector<std::string>& ids,
                          StartAgentPairingCallback callback) override {
+    base::FilePath executable_dir;
+    if (!base::PathService::Get(base::DIR_EXE, &executable_dir)) {
+      pairing_.Stop();
+      std::move(callback).Run(false, "", "", "Unable to locate the MCP helper.");
+      return;
+    }
     auto selected = SelectDocuments(ids);
     std::string descriptor;
     if (selected.size() != 2 || !pairing_.Start(std::move(selected), descriptor)) {
       pairing_.Stop();
-      std::move(callback).Run(false, "", "Select two current tabs and try again.");
+      std::move(callback).Run(false, "", "", "Select two current tabs and try again.");
       return;
     }
-    std::move(callback).Run(true, descriptor, "");
+    const auto helper = executable_dir.AppendASCII("plugins").AppendASCII("mcp")
+        .AppendASCII("darkwolf-mcp.exe");
+    std::move(callback).Run(true, descriptor, helper.AsUTF8Unsafe(), "");
   }
 
   void GetAgentProposal(GetAgentProposalCallback callback) override {

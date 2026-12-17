@@ -15,7 +15,7 @@ disk space and build time.
 
 The build creates `chromium/src/out/DarkwolfNinja/Darkwolf.exe` and its
 Chromium runtime. The sync script fetches Chromium and depot tools outside
-the tracked source. See [workspace integration](../darkwolf/browser/README.md)
+the tracked source. See [native shell integration](../darkwolf/browser/README.md)
 for controls, build details and verification.
 
 ## Tests
@@ -32,13 +32,15 @@ cd ../..
 ```
 
 The WebUI tests use a mock browser bridge. Test the built browser separately
-by launching Darkwolf, opening its workspace and checking the extension
-manager and navigation. The scene test needs a compatible Chromium browser.
+by launching Darkwolf and checking the native shell, live panel input,
+navigation and extension manager. The scene test covers the legacy WebUI and
+needs a compatible Chromium browser.
 
 To exercise the native agent against a local streaming test provider, use
 Node.js 22 or newer and pass a new, unused profile directory.
 
 ```powershell
+npm ci --prefix darkwolf/webui
 node scripts/smoke-agent.cjs chromium/src/out/DarkwolfNinja .work/agent-test-profile
 ```
 
@@ -46,6 +48,34 @@ The test checks local MCP proposals, request review, the exact outgoing body,
 the response, cancellation and stale results. It uses a loopback server.
 Pass `--test-credentials` to also test Windows Credential Manager using a
 unique synthetic endpoint and key. The test removes its temporary credential.
+Pass `--test-google` to exercise Gemini against an isolated local HTTPS server.
+This test requires OpenSSL on PATH or `DARKWOLF_OPENSSL` set to its executable.
+It uses a temporary certificate and browser-only host mapping. No Google key
+or network request to Google is needed.
+
+To inspect the native spatial shell and live tab titles through Chromium's
+accessibility tree, run the following with a new profile directory.
+
+```powershell
+node scripts/smoke-spatial.cjs chromium/src/out/DarkwolfNinja .work/spatial-test-profile
+```
+
+This opens an isolated browser and a separate accessibility inspector window.
+It checks native control names and tab navigation. Visual compositing,
+physical dragging and pointer hit testing require a desktop check.
+
+## Update verification
+
+```powershell
+cargo test --locked -p darkwolf-updater
+cargo test --locked -p darkwolf-updater live_public_release_download -- --ignored --nocapture
+```
+
+The second command downloads and verifies the current public installer without
+running it. It requires network access and substantial temporary disk space.
+Publish releases with a `vX.Y.Z` tag and an asset named
+`Darkwolf-X.Y.Z-windows-x64-setup.exe`. GitHub must supply the asset's SHA-256
+digest. Include the generated `.sha256` file for manual verification.
 
 ## Installer
 

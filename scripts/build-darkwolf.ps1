@@ -9,6 +9,7 @@ $marker = Join-Path $destination '.darkwolf-overlay.json'
 $patches = @(
     (Join-Path $root 'patches\webui.patch'),
     (Join-Path $root 'patches\netlog-credentials.patch')
+    (Join-Path $root 'patches\darkwolf-native-spatial.patch')
 )
 $lock = Get-Content "$root\chromium.lock.json" -Raw | ConvertFrom-Json
 
@@ -75,6 +76,8 @@ try {
         if ($LASTEXITCODE) { throw 'Darkwolf build failed.' }
         & "$PSScriptRoot\build-launcher.ps1"
         if (!$?) { throw 'Darkwolf launcher packaging failed.' }
+        & "$PSScriptRoot\build-updater.ps1"
+        if (!$?) { throw 'Darkwolf updater packaging failed.' }
         & "$PSScriptRoot\build-native-probe.ps1"
         if (!$?) { throw 'Darkwolf native messaging example build failed.' }
         & "$PSScriptRoot\build-mcp.ps1"

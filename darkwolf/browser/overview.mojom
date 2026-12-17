@@ -45,7 +45,7 @@ interface TabOverview {
   // Saved credentials never cross into the renderer.
   SaveAgentCredential(string provider, string endpoint, string api_key) => (bool success);
   DeleteAgentCredential(string provider, string endpoint) => (bool success);
-  StartAgentPairing(array<string> tab_ids) => (bool success, string descriptor, string error);
+  StartAgentPairing(array<string> tab_ids) => (bool success, string descriptor, string mcp_command, string error);
   GetAgentProposal() => (bool paired, string id, string prompt);
   ResolveAgentProposal(string id, bool accepted) => (bool success);
   StopAgentPairing() => (bool success);

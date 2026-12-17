@@ -4,16 +4,45 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const https = require('node:https');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
 const {spawn, spawnSync} = require('node:child_process');
-const [app, profile, option] = process.argv.slice(2);
-const testCredentials = option === '--test-credentials';
+// Install the pinned test dependency with npm ci --prefix darkwolf/webui.
+const {chromium} = require('../darkwolf/webui/node_modules/playwright-core');
+const [app, profile, ...options] = process.argv.slice(2);
+const testCredentials = options.includes('--test-credentials');
+const testGoogle = options.includes('--test-google');
 if (!app || !profile || fs.existsSync(profile)) {
   throw Error('Pass an installation folder and a new, unused profile folder.');
 }
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const requests = [];
+const googleRequests = [];
+let googleServer, googleTemp;
+if (testGoogle) {
+  googleTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'darkwolf-google-test-'));
+  const key = path.join(googleTemp, 'key.pem');
+  const cert = path.join(googleTemp, 'cert.pem');
+  const generated = spawnSync(process.env.DARKWOLF_OPENSSL || 'openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert,
+    '-days', '1', '-subj', '/CN=generativelanguage.googleapis.com',
+  ], {windowsHide: true, env: {...process.env, MSYS2_ARG_CONV_EXCL: '*'}});
+  if (generated.status !== 0) {
+    fs.rmSync(googleTemp, {recursive: true, force: true});
+    throw Error('OpenSSL is required for the isolated Google test.');
+  }
+  googleServer = https.createServer({key: fs.readFileSync(key), cert: fs.readFileSync(cert)}, (req, res) => {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      googleRequests.push({url: req.url, key: req.headers['x-goog-api-key'], body});
+      res.writeHead(200, {'Content-Type': 'text/event-stream'});
+      res.end('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Gemini verified"}]},"finishReason":"STOP"}]}\n\n');
+    });
+  });
+}
 let cancelled = false;
 const server = http.createServer((req, res) => {
   if (req.method === 'POST' && req.url.endsWith('/v1/chat/completions')) {
@@ -39,21 +68,9 @@ const server = http.createServer((req, res) => {
   res.end('<!doctype html><title>Darkwolf Source ' + name +
           '</title><h1>Source ' + name + ' text</h1>');
 });
-let socket, launcher, helper, credentialTarget, nextId = 0;
-const pending = new Map();
-function cdp(method, params = {}, sessionId) {
-  return new Promise((resolve, reject) => {
-    const id = ++nextId;
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(Error('CDP timed out: ' + method));
-    }, 30000);
-    pending.set(id, {
-      resolve: value => { clearTimeout(timer); resolve(value); },
-      reject: error => { clearTimeout(timer); reject(error); },
-    });
-    socket.send(JSON.stringify({id, method, params, sessionId}));
-  });
+let browser, context, launcher, helper, credentialTarget;
+function cdp(method, params = {}, session) {
+  return session.send(method, params);
 }
 async function evaluate(session, expression, userGesture = false) {
   const reply = await cdp('Runtime.evaluate',
@@ -70,9 +87,10 @@ async function until(test, description, seconds = 90) {
   throw Error('Timed out: ' + description);
 }
 async function attach(url) {
-  const {targetId} = await cdp('Target.createTarget', {url});
-  const {sessionId} = await cdp('Target.attachToTarget', {targetId, flatten: true});
-  return {targetId, sessionId};
+  const page = await context.newPage();
+  await page.goto(url, {waitUntil: 'domcontentloaded', timeout: 90000});
+  const sessionId = await context.newCDPSession(page);
+  return {page, sessionId};
 }
 async function proposeWithMcp(descriptor, app) {
   const installed = path.join(app, 'plugins', 'mcp', 'darkwolf-mcp.exe');
@@ -117,27 +135,30 @@ async function proposeWithMcp(descriptor, app) {
 }
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  if (googleServer) await new Promise(resolve => googleServer.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
   const endpoint = base + '/smoke-' + crypto.randomUUID() + '/v1/chat/completions';
   try {
     launcher = spawn(path.join(app, 'Darkwolf.exe'), [
       '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile,
-      '--disable-background-networking', 'about:blank',
+      '--disable-background-networking',
+      ...(googleServer ? ['--no-proxy-server', '--ignore-certificate-errors',
+        '--host-resolver-rules=MAP generativelanguage.googleapis.com 127.0.0.1:' + googleServer.address().port] : []),
+      'about:blank',
     ], {windowsHide: true, stdio: 'ignore'});
     launcher.on('error', error => console.error(error.message));
     const port = await until(() => {
       try { return fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split(/\r?\n/); }
       catch { return null; }
     }, 'browser startup', 240);
-    socket = new WebSocket('ws://127.0.0.1:' + port[0] + port[1]);
-    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-    socket.onmessage = event => {
-      const message = JSON.parse(event.data);
-      const item = pending.get(message.id);
-      if (!item) return;
-      pending.delete(message.id);
-      message.error ? item.reject(message.error) : item.resolve(message.result);
-    };
+    browser = await chromium.connectOverCDP('http://127.0.0.1:' + port[0], {timeout: 90000});
+    context = browser.contexts()[0];
+    const newTab = await context.newPage();
+    await newTab.goto('chrome://newtab/', {waitUntil: 'domcontentloaded', timeout: 90000});
+    assert.ok(!newTab.url().startsWith('chrome://darkwolf/'),
+        'The native shell must not redirect new tabs to the legacy WebUI.');
+    await newTab.close();
+    console.log('New tabs do not redirect to the legacy Darkwolf WebUI');
     const sourceTabs = [];
     for (const page of ['one', 'two']) {
       const tab = await attach(base + '/' + page);
@@ -147,7 +168,7 @@ async function proposeWithMcp(descriptor, app) {
           'document.title === ' + JSON.stringify(title) + ' && document.readyState === "complete"'), page);
     }
     const workspace = await attach('chrome://darkwolf/');
-    await cdp('Target.activateTarget', {targetId: workspace.targetId});
+    await workspace.page.bringToFront();
     const s = workspace.sessionId;
     await until(async () => {
       const ready = await evaluate(s, '!!document.querySelector("#open-agent") && ' +
@@ -171,6 +192,12 @@ async function proposeWithMcp(descriptor, app) {
     await evaluate(s, 'document.querySelector("#pair-agent").click()', true);
     await until(() => evaluate(s, '!document.querySelector("#agent-pairing").hidden'), 'pairing');
     const descriptor = await evaluate(s, 'document.querySelector("#agent-pairing-details").value');
+    await evaluate(s, 'document.querySelector("#antigravity-config-button").click()', true);
+    const config = JSON.parse(await evaluate(s, 'document.querySelector("#antigravity-config").value'));
+    assert.equal(config.mcpServers.darkwolf.env.DARKWOLF_MCP_PAIRING, descriptor);
+    assert.equal(path.resolve(config.mcpServers.darkwolf.command),
+        path.resolve(app, 'plugins', 'mcp', 'darkwolf-mcp.exe'));
+    assert(fs.existsSync(config.mcpServers.darkwolf.command));
     await proposeWithMcp(descriptor, app);
     await until(() => evaluate(s, '!document.querySelector("#agent-proposal").hidden'), 'MCP proposal');
     await evaluate(s, 'document.querySelector("#accept-proposal").click()', true);
@@ -179,6 +206,31 @@ async function proposeWithMcp(descriptor, app) {
     await until(() => evaluate(s, '!document.querySelector("#pair-agent").disabled'), 'end pairing');
     assert.equal(requests.length, 0);
     console.log('Local MCP pairing and proposal passed');
+    if (testGoogle) {
+      await evaluate(s, `
+        (() => {
+        const provider = document.querySelector('#agent-provider');
+        provider.value = 'gemini'; provider.dispatchEvent(new Event('change'));
+        const model = document.querySelector('#agent-model');
+        model.value = 'gemini-test'; model.dispatchEvent(new Event('input'));
+        document.querySelector('#agent-key').value = 'synthetic-google-key';
+        document.querySelector('#agent-prompt').value = 'Compare the sources.';
+        document.querySelector('#agent-form').requestSubmit();
+        })();
+      `, true);
+      await until(() => evaluate(s, '!document.querySelector("#agent-review").hidden'), 'Gemini review');
+      const body = await evaluate(s, 'document.querySelector("#agent-outbound").textContent');
+      assert(JSON.parse(body).contents[0].parts[0].text.includes('Source One text'));
+      assert.equal(googleRequests.length, 0);
+      await evaluate(s, 'document.querySelector("#approve-agent").click()', true);
+      await until(() => evaluate(s, 'document.querySelector("#agent-output").textContent.includes("Gemini verified")'), 'Gemini response');
+      assert.equal(googleRequests.length, 1);
+      assert.equal(googleRequests[0].url, '/v1beta/models/gemini-test:streamGenerateContent?alt=sse');
+      assert.equal(googleRequests[0].key, 'synthetic-google-key');
+      assert.equal(googleRequests[0].body, body);
+      await until(() => evaluate(s, '!document.querySelector("#agent-fields").disabled'), 'Gemini completion');
+      console.log('Gemini review, key header and local streaming response passed');
+    }
     await evaluate(s, `
       const provider = document.querySelector('#agent-provider');
       provider.value = 'openai-compatible'; provider.dispatchEvent(new Event('change'));
@@ -235,9 +287,9 @@ async function proposeWithMcp(descriptor, app) {
     console.log('Agent stale-document invalidation passed');
   } finally {
     if (helper) helper.kill();
-    if (socket?.readyState === WebSocket.OPEN) {
-      try { await cdp('Browser.close'); } catch {}
-      socket.close();
+    if (browser) {
+      try { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); } catch {}
+      try { await browser.close(); } catch {}
     }
     if (process.platform === 'win32') {
       // The launcher exits after starting Chrome. Clean up only this test's
@@ -256,6 +308,11 @@ async function proposeWithMcp(descriptor, app) {
     }
     server.closeAllConnections();
     server.close();
+    if (googleServer) {
+      googleServer.closeAllConnections();
+      googleServer.close();
+      fs.rmSync(googleTemp, {recursive: true, force: true});
+    }
     if (credentialTarget) {
       spawnSync('cmdkey.exe', ['/delete:' + credentialTarget], {windowsHide: true, stdio: 'ignore'});
     }

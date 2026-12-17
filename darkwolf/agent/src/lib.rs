@@ -312,7 +312,10 @@ impl Run {
         if scope.run == 0
             || scope.profile == 0
             || scope.recipient.trim().is_empty()
-            || scope.pages.is_empty()
+            // A text-only request may send a prompt without access to pages.
+            // An empty scope must never grant any page operations.
+            || (scope.pages.is_empty()
+                && (scope.operations.len() != 1 || !scope.operations.contains(&Operation::Send)))
             || scope.pages.iter().any(|p| {
                 p.private
                     || p.tab == 0

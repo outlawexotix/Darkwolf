@@ -6,9 +6,9 @@ import struct
 import sys
 
 if sys.platform != 'win32' or len(sys.argv) not in (3,4):
-    raise SystemExit('Usage on Windows: set-windows-icon.py executable icon.ico [--chromium]')
-chromium = len(sys.argv) == 4 and sys.argv[3] == '--chromium'
-if len(sys.argv) == 4 and not chromium: raise SystemExit('Unknown option')
+    raise SystemExit('Usage on Windows: set-windows-icon.py executable icon.ico [--chromium|--chromium-dll]')
+mode = sys.argv[3] if len(sys.argv) == 4 else ''
+if mode not in ('', '--chromium', '--chromium-dll'): raise SystemExit('Unknown option')
 exe, ico = map(lambda p: Path(p).resolve(), sys.argv[1:3])
 data = ico.read_bytes()
 reserved, kind, count = struct.unpack_from('<HHH', data)
@@ -24,8 +24,11 @@ kernel.EndUpdateResourceW.argtypes = [wintypes.HANDLE,wintypes.BOOL]
 kernel.EndUpdateResourceW.restype = wintypes.BOOL
 handle = kernel.BeginUpdateResourceW(str(exe),False)
 if not handle: raise ctypes.WinError(ctypes.get_last_error())
-language = 1033 if chromium else 0
-group_name = ctypes.c_wchar_p('IDR_MAINFRAME') if chromium else None
+language = 1033 if mode else 0
+# Chromium's executable uses a named group. Its browser window loads numeric
+# resource 101 from chrome.dll, which must be updated independently.
+group_name = (ctypes.cast(ctypes.c_wchar_p('IDR_MAINFRAME'), ctypes.c_void_p)
+              if mode == '--chromium' else 101 if mode == '--chromium-dll' else 1)
 def update(kind, ident, payload):
     buf = ctypes.create_string_buffer(payload)
     if not kernel.UpdateResourceW(handle,kind,ident,language,buf,len(payload)):
@@ -37,7 +40,7 @@ try:
         ident = 30000+i
         update(3,ident,data[offset:offset+size])
         group.extend(struct.pack('<BBBBHHIH',w,h,colors,r,planes,bits,size,ident))
-    update(14,ctypes.cast(group_name,ctypes.c_void_p) if chromium else 1,bytes(group))
+    update(14,group_name,bytes(group))
 except BaseException:
     kernel.EndUpdateResourceW(handle,True)
     raise

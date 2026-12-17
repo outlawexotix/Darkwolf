@@ -1,7 +1,9 @@
 #ifndef StageDir
   #error StageDir must point to a staged Darkwolf runtime
 #endif
-#define AppVersion "0.1.0"
+#ifndef AppVersion
+  #error AppVersion must be supplied by the build script
+#endif
 
 [Setup]
 AppId={{A95B8472-39BF-4AA6-A7EC-99CE1328D9AB}
@@ -32,8 +34,9 @@ RestartApplications=no
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Darkwolf"; Filename: "{app}\Darkwolf.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Darkwolf.exe"
-Name: "{userdesktop}\Darkwolf"; Filename: "{app}\Darkwolf.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Darkwolf.exe"
+Name: "{userprograms}\Darkwolf"; Filename: "{app}\Darkwolf.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Darkwolf.exe"; AppUserModelID: "Darkwolf"
+Name: "{userprograms}\Darkwolf Updates"; Filename: "{app}\darkwolf-updater.exe"; WorkingDir: "{app}"; IconFilename: "{app}\darkwolf-updater.exe"
+Name: "{userdesktop}\Darkwolf"; Filename: "{app}\Darkwolf.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Darkwolf.exe"; AppUserModelID: "Darkwolf"
 
 [Run]
 Filename: "{app}\Darkwolf.exe"; Description: "Launch Darkwolf"; Flags: nowait postinstall skipifsilent

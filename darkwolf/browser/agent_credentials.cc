@@ -10,6 +10,7 @@
 
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "darkwolf/browser/agent_endpoints.h"
 #include "url/gurl.h"
 
 namespace darkwolf {
@@ -19,6 +20,7 @@ bool ValidScope(std::string_view provider, std::string_view endpoint) {
   if (endpoint.empty() || endpoint.size() > 2048) {
     return false;
   }
+  if (provider == "gemini") return IsGeminiEndpoint(endpoint);
   const GURL url(endpoint);
   if (!url.is_valid() || url.spec() != endpoint || url.has_username() ||
       url.has_password() || url.has_query() || url.has_ref()) {

@@ -22,7 +22,9 @@ interface AgentBridge {
   stopAgent(): Promise<{success: boolean}>;
   saveAgentCredential(provider: string, endpoint: string, key: string): Promise<{success: boolean}>;
   deleteAgentCredential(provider: string, endpoint: string): Promise<{success: boolean}>;
-  startAgentPairing(ids: string[]): Promise<{success: boolean, descriptor: string, error: string}>;
+  startAgentPairing(ids: string[]): Promise<{
+    success: boolean, descriptor: string, mcpCommand: string, error: string
+  }>;
   getAgentProposal(): Promise<{paired: boolean, id: string, prompt: string}>;
   resolveAgentProposal(id: string, accepted: boolean): Promise<{success: boolean}>;
   stopAgentPairing(): Promise<{success: boolean}>;
@@ -60,6 +62,7 @@ export class AgentPanel {
   private paired = false;
   private focused = true;
   private pairingDetails = '';
+  private mcpCommand = '';
   private resolving = false;
   private credentialEpoch = 0;
   private pairPending: Promise<unknown>|null = null;
@@ -79,6 +82,16 @@ export class AgentPanel {
       details.focus();
       details.select();
     };
+    document.querySelector<HTMLButtonElement>('#antigravity-config-button')!.onclick = () => {
+      if (!this.paired || !this.mcpCommand) return;
+      document.querySelector<HTMLElement>('#antigravity-config-panel')!.hidden = false;
+      this.renderAntigravityConfig();
+    };
+    document.querySelector<HTMLButtonElement>('#select-antigravity-config')!.onclick = () => {
+      const config = document.querySelector<HTMLTextAreaElement>('#antigravity-config')!;
+      config.focus();
+      config.select();
+    };
     document.querySelector<HTMLButtonElement>('#accept-proposal')!.onclick = () => { void this.resolveProposal(true); };
     document.querySelector<HTMLButtonElement>('#decline-proposal')!.onclick = () => { void this.resolveProposal(false); };
     this.dialog.addEventListener('close', () => {
@@ -88,15 +101,30 @@ export class AgentPanel {
       this.key.disabled = false;
       this.prompt.value = '';
       this.model.value = '';
+      if (this.provider.value === 'gemini') this.endpoint.value = '';
       void this.reset();
     });
     this.provider.onchange = () => {
       ++this.credentialEpoch;
+      if (this.provider.value === 'gemini') this.model.value = '';
       this.endpoint.value = endpoints[this.provider.value] || '';
       this.endpoint.readOnly = this.provider.value !== 'openai-compatible';
       this.key.value = '';
       this.useSaved.checked = false;
       this.key.disabled = false;
+    };
+    this.model.oninput = () => {
+      if (this.provider.value !== 'gemini') return;
+      const model = this.model.value.trim();
+      const endpoint = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(model) ?
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse` : '';
+      if (endpoint !== this.endpoint.value) {
+        ++this.credentialEpoch;
+        this.endpoint.value = endpoint;
+        this.key.value = '';
+        this.useSaved.checked = false;
+        this.key.disabled = false;
+      }
     };
     this.endpoint.oninput = () => {
       ++this.credentialEpoch;
@@ -130,11 +158,13 @@ export class AgentPanel {
       return false;
     }
     document.querySelector<HTMLTextAreaElement>('#agent-pairing-details')!.value = '';
+    document.querySelector<HTMLTextAreaElement>('#antigravity-config')!.value = '';
     this.key.value = '';
     this.useSaved.checked = false;
     this.key.disabled = false;
     this.prompt.value = '';
     this.model.value = '';
+    if (this.provider.value === 'gemini') this.endpoint.value = '';
     void this.reset(false);
     return true;
   }
@@ -143,7 +173,17 @@ export class AgentPanel {
     this.focused = true;
     if (this.paired) {
       document.querySelector<HTMLTextAreaElement>('#agent-pairing-details')!.value = this.pairingDetails;
+      this.renderAntigravityConfig();
     }
+  }
+
+  private renderAntigravityConfig() {
+    const panel = document.querySelector<HTMLElement>('#antigravity-config-panel')!;
+    if (!this.paired || panel.hidden) return;
+    document.querySelector<HTMLTextAreaElement>('#antigravity-config')!.value = JSON.stringify({
+      mcpServers: {darkwolf: {command: this.mcpCommand,
+        env: {DARKWOLF_MCP_PAIRING: this.pairingDetails}}},
+    }, null, 2);
   }
 
   private selectedIds() {
@@ -168,6 +208,7 @@ export class AgentPanel {
       if (!reply.success) throw Error(reply.error || 'Unable to pair the agent.');
       this.paired = true;
       this.pairingDetails = reply.descriptor;
+      this.mcpCommand = reply.mcpCommand;
       document.querySelector<HTMLElement>('#agent-pairing')!.hidden = false;
       document.querySelector<HTMLTextAreaElement>('#agent-pairing-details')!.value =
           this.focused ? reply.descriptor : '';
@@ -237,11 +278,14 @@ export class AgentPanel {
     const wasPaired = this.paired;
     this.paired = false;
     this.pairingDetails = '';
+    this.mcpCommand = '';
     this.pairId = '';
     document.querySelector<HTMLElement>('#agent-pairing')!.hidden = true;
     document.querySelector<HTMLElement>('#agent-proposal')!.hidden = true;
     document.querySelector<HTMLElement>('#agent-proposal-text')!.textContent = '';
     document.querySelector<HTMLTextAreaElement>('#agent-pairing-details')!.value = '';
+    document.querySelector<HTMLTextAreaElement>('#antigravity-config')!.value = '';
+    document.querySelector<HTMLElement>('#antigravity-config-panel')!.hidden = true;
     const button = document.querySelector<HTMLButtonElement>('#pair-agent')!;
     button.disabled = true;
     const previous = this.pairCleanup;

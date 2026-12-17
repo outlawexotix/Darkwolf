@@ -1,5 +1,7 @@
 //! Stateless boundary for the existing offline provider codecs.
-use darkwolf_providers::{anthropic::Anthropic, openai::OpenAi, Event, Provider, SseStream};
+use darkwolf_providers::{
+    anthropic::Anthropic, gemini::Gemini, openai::OpenAi, Event, Provider, SseStream,
+};
 
 const MAX_TEXT: usize = 1024 * 1024;
 const MAX_BODY: usize = 2 * MAX_TEXT;
@@ -16,6 +18,7 @@ pub fn encode_request(provider: &str, model: &str, prompt: &str) -> String {
     match provider {
         "openai" => encode(OpenAi::default(), model, prompt),
         "anthropic" => encode(Anthropic::default(), model, prompt),
+        "gemini" => encode(Gemini::default(), model, prompt),
         _ => None,
     }
     .unwrap_or_default()
@@ -47,6 +50,7 @@ pub fn decode_response(provider: &str, body: &str) -> String {
     match provider {
         "openai" => decode(OpenAi::default(), body),
         "anthropic" => decode(Anthropic::default(), body),
+        "gemini" => decode(Gemini::default(), body),
         _ => None,
     }
     .unwrap_or_default()

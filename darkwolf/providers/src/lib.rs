@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 
 pub mod anthropic;
+pub mod gemini;
 pub mod openai;
 mod stream;
 pub use stream::SseStream;
@@ -31,6 +32,10 @@ pub trait Provider {
     fn encode_request(&self, model: &str, prompt: &str) -> Result<Value, Error>;
     /// Decode one complete SSE frame; framing and UTF-8 validation belong to the caller.
     fn event(&mut self, frame: &str) -> Result<Option<Event>, Error>;
+    /// Some protocols signal completion with a final frame followed by EOF.
+    fn finish(&mut self) -> Result<(), Error> {
+        Err(Error::Malformed)
+    }
     fn cancel(&mut self);
 }
 

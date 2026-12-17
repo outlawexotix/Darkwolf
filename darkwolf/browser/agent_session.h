@@ -13,6 +13,8 @@ namespace content {
 class WebUI;
 }
 
+class BrowserWindowInterface;
+
 namespace darkwolf {
 
 // Revalidates the exact documents in the active workspace and normal window.
@@ -26,6 +28,8 @@ bool AreAgentDocumentsValid(content::WebUI& web_ui,
 class AgentSession {
  public:
   explicit AgentSession(content::WebUI& web_ui);
+  // Native browser controls share the same scoped review and document checks.
+  explicit AgentSession(BrowserWindowInterface& window);
   ~AgentSession();
 
   static bool IsValidCredentialTarget(const std::string& provider,
