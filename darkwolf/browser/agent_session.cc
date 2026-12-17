@@ -11,7 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
-#include "base/memory/raw_ref.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
@@ -31,6 +31,7 @@
 #include "content/public/browser/web_ui.h"
 #include "darkwolf/agent/src/bridge.rs.h"
 #include "darkwolf/browser/agent_credentials.h"
+#include "darkwolf/browser/agent_endpoints.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -57,6 +58,7 @@ std::string Json(const base::DictValue& value) {
 }
 
 bool ValidEndpoint(const std::string& provider, const GURL& url) {
+  if (provider == "gemini") return url.is_valid() && IsGeminiEndpoint(url.spec());
   if (!url.is_valid() || url.has_username() || url.has_password() ||
       url.has_query() || url.has_ref()) {
     return false;
@@ -127,36 +129,31 @@ constexpr net::NetworkTrafficAnnotationTag kAgentTrafficAnnotation =
 
 }  // namespace
 
-bool AreAgentDocumentsValid(content::WebUI& web_ui,
-                            const std::vector<content::WeakDocumentPtr>& documents,
-                            const std::vector<GURL>& urls,
-                            bool require_active_window) {
-  if (documents.size() != 2 || (!urls.empty() && urls.size() != 2)) return false;
-  auto* source = web_ui.GetWebContents();
-  if (!source || source->GetBrowserContext()->IsOffTheRecord() ||
-      source->GetPrimaryMainFrame() != web_ui.GetRenderFrameHost()) {
+namespace {
+bool AreWindowDocumentsValid(
+    BrowserWindowInterface& window,
+    content::WebContents* excluded_source,
+    const std::vector<content::WeakDocumentPtr>& documents,
+    const std::vector<GURL>& urls,
+    bool require_active_window) {
+  if (documents.size() > 2 || (!urls.empty() && urls.size() != documents.size())) return false;
+  if (window.GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      (require_active_window && !window.IsActive())) {
     return false;
   }
-  auto* source_tab = tabs::TabInterface::MaybeGetFromContents(source);
-  auto* window = source_tab ? source_tab->GetBrowserWindowInterface() : nullptr;
-  if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-      (require_active_window && !window->IsActive())) {
-    return false;
-  }
-  auto* strip = window->GetTabStripModel();
-  if (!strip || strip->GetActiveWebContents() != source) return false;
-  auto* first = documents[0].AsRenderFrameHostIfValid();
-  auto* second = documents[1].AsRenderFrameHostIfValid();
-  if (!first || !second || first == second) return false;
-  if (!urls.empty() && (urls[0] != first->GetLastCommittedURL() ||
-                        urls[1] != second->GetLastCommittedURL())) {
-    return false;
-  }
-  for (auto* frame : {first, second}) {
+  auto* strip = window.GetTabStripModel();
+  auto* active = strip ? strip->GetActiveWebContents() : nullptr;
+  if (!active || active->GetBrowserContext()->IsOffTheRecord() ||
+      (excluded_source && active != excluded_source)) return false;
+  std::set<content::RenderFrameHost*> seen;
+  for (size_t index = 0; index < documents.size(); ++index) {
+    auto* frame = documents[index].AsRenderFrameHostIfValid();
+    if (!frame || !seen.insert(frame).second ||
+        (!urls.empty() && urls[index] != frame->GetLastCommittedURL())) return false;
     bool found = false;
     for (int i = 0; i < strip->count(); ++i) {
       auto* contents = strip->GetWebContentsAt(i);
-      if (contents != source && contents->GetBrowserContext() == source->GetBrowserContext() &&
+      if (contents != excluded_source && contents->GetBrowserContext() == active->GetBrowserContext() &&
           contents->GetPrimaryMainFrame() == frame &&
           !contents->GetController().GetPendingEntry() && !frame->IsErrorDocument() &&
           frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
@@ -169,10 +166,24 @@ bool AreAgentDocumentsValid(content::WebUI& web_ui,
   }
   return true;
 }
+}  // namespace
+
+bool AreAgentDocumentsValid(content::WebUI& web_ui,
+                            const std::vector<content::WeakDocumentPtr>& documents,
+                            const std::vector<GURL>& urls,
+                            bool require_active_window) {
+  auto* source = web_ui.GetWebContents();
+  if (!source || source->GetPrimaryMainFrame() != web_ui.GetRenderFrameHost()) return false;
+  auto* source_tab = tabs::TabInterface::MaybeGetFromContents(source);
+  auto* window = source_tab ? source_tab->GetBrowserWindowInterface() : nullptr;
+  return window && AreWindowDocumentsValid(*window, source, documents, urls,
+                                           require_active_window);
+}
 
 class AgentSession::Impl {
  public:
-  explicit Impl(content::WebUI& web_ui) : web_ui_(web_ui) {}
+  explicit Impl(content::WebUI& web_ui) : web_ui_(&web_ui) {}
+  explicit Impl(BrowserWindowInterface& window) : window_(window.GetWeakPtr()) {}
   ~Impl() {
     pending_.Reset();
     Clear();
@@ -193,8 +204,10 @@ class AgentSession::Impl {
     }
     GURL url(endpoint);
     // The displayed endpoint must be the exact canonical URL used on the wire.
-    if (documents.size() != 2 || !url.is_valid() || url.spec() != endpoint ||
+    if (documents.size() > 2 || (web_ui_ && documents.size() != 2) ||
+        !url.is_valid() || url.spec() != endpoint ||
         !ValidEndpoint(provider, url) ||
+        (provider == "gemini" && !IsGeminiEndpointForModel(endpoint, model)) ||
         (use_saved_key ? !api_key.empty() :
                          !ValidKey(api_key, provider != "openai-compatible")) || model.empty() ||
         model.size() > 200 || prompt.empty() || prompt.size() > 8000) {
@@ -232,7 +245,7 @@ class AgentSession::Impl {
           base::BindOnce(&ReadCredential, provider_, endpoint_),
           base::BindOnce(&Impl::OnCredential, weak_factory_.GetWeakPtr()));
     } else {
-      ReadPage(0);
+      BeginRead();
     }
   }
 
@@ -261,7 +274,9 @@ class AgentSession::Impl {
     request->credentials_mode = network::mojom::CredentialsMode::kOmit;
     request->redirect_mode = network::mojom::RedirectMode::kError;
     request->headers.SetHeader("Accept", "text/event-stream");
-    if (provider_ == "anthropic") {
+    if (provider_ == "gemini") {
+      request->headers.SetHeader("x-goog-api-key", key_);
+    } else if (provider_ == "anthropic") {
       request->headers.SetHeader("anthropic-version", "2023-06-01");
       request->headers.SetHeader("x-api-key", key_);
     } else if (!key_.empty()) {
@@ -272,7 +287,9 @@ class AgentSession::Impl {
     loader_->AttachStringForUpload(std::string(body_), "application/json");
     EraseSecret(key_);
     status_->state = "running";
-    auto* partition = web_ui_->GetWebContents()->GetBrowserContext()->GetDefaultStoragePartition();
+    auto* contents = web_ui_ ? web_ui_->GetWebContents()
+                            : window_->GetTabStripModel()->GetActiveWebContents();
+    auto* partition = contents->GetBrowserContext()->GetDefaultStoragePartition();
     auto factory = partition->GetURLLoaderFactoryForBrowserProcess();
     loader_->DownloadToString(
         factory.get(), base::BindOnce(&Impl::OnResponse, weak_factory_.GetWeakPtr()),
@@ -336,13 +353,23 @@ class AgentSession::Impl {
       return;
     }
     key_.swap(credential->key);
-    ReadPage(0);
+    BeginRead();
   }
 
   // A document must still be the primary page of a tab in this normal,
   // active window. A WeakDocumentPtr also rejects same-frame navigations.
   bool DocumentsValid() const {
-    return AreAgentDocumentsValid(*web_ui_, documents_, document_urls_);
+    if (web_ui_) return AreAgentDocumentsValid(*web_ui_, documents_, document_urls_);
+    return window_ && AreWindowDocumentsValid(*window_, nullptr, documents_,
+                                               document_urls_, true);
+  }
+
+  void BeginRead() {
+    if (documents_.empty()) {
+      PrepareSend();
+    } else {
+      ReadPage(0);
+    }
   }
 
   void BuildScope() {
@@ -358,7 +385,7 @@ class AgentSession::Impl {
       pages.Append(std::move(page));
     }
     base::ListValue operations;
-    operations.Append("read_page");
+    if (!documents_.empty()) operations.Append("read_page");
     operations.Append("send");
     scope_.Set("run", run_);
     scope_.Set("profile", 1);
@@ -464,8 +491,16 @@ class AgentSession::Impl {
       return;
     }
     page_text_.push_back(std::move(text));
-    if (index == 0) {
-      ReadPage(1);
+    if (index + 1 < documents_.size()) {
+      ReadPage(index + 1);
+      return;
+    }
+    PrepareSend();
+  }
+
+  void PrepareSend() {
+    if (!DocumentsValid()) {
+      Fail("Selected pages changed before the request could be prepared.");
       return;
     }
     std::string input = "Task:\n" + prompt_;
@@ -474,7 +509,7 @@ class AgentSession::Impl {
       input += "\n\nSource " + std::to_string(i + 1) + " (" +
                frame->GetLastCommittedOrigin().Serialize() + "):\n" + page_text_[i];
     }
-    const std::string codec = provider_ == "anthropic" ? "anthropic" : "openai";
+    const std::string codec = provider_ == "gemini" || provider_ == "anthropic" ? provider_ : "openai";
     body_ = std::string(agent::encode_request(codec, model_, input));
     EraseSecret(input);
     if (body_.empty()) {
@@ -484,7 +519,7 @@ class AgentSession::Impl {
     auto tool = base::DictValue();
     tool.Set("name", "send");
     tool.Set("payload", body_);
-    send_action_ = Action(3, std::move(tool));
+    send_action_ = Action(documents_.size() + 1, std::move(tool));
     auto event = base::DictValue();
     event.Set("type", "propose");
     event.Set("action", send_action_->Clone());
@@ -511,7 +546,7 @@ class AgentSession::Impl {
       Fail("The provider request failed or timed out.");
       return;
     }
-    const std::string codec = provider_ == "anthropic" ? "anthropic" : "openai";
+    const std::string codec = provider_ == "gemini" || provider_ == "anthropic" ? provider_ : "openai";
     auto output = std::string(agent::decode_response(codec, *response));
     EraseSecret(*response);
     if (output.empty()) {
@@ -521,7 +556,7 @@ class AgentSession::Impl {
     auto complete = base::DictValue();
     complete.Set("type", "complete");
     complete.Set("run", run_);
-    complete.Set("id", 3);
+    complete.Set("id", static_cast<int>(documents_.size() + 1));
     complete.Set("result", "");
     auto finish = base::DictValue();
     finish.Set("type", "finish");
@@ -594,7 +629,8 @@ class AgentSession::Impl {
     if (pending_) std::move(pending_).Run(false, "", "", "The request was stopped.");
   }
 
-  const raw_ref<content::WebUI> web_ui_;
+  const raw_ptr<content::WebUI> web_ui_ = nullptr;
+  base::WeakPtr<BrowserWindowInterface> window_;
   mojom::AgentStatusPtr status_;
   mojom::TabOverview::PrepareAgentCallback pending_;
   std::vector<content::WeakDocumentPtr> documents_;
@@ -616,6 +652,8 @@ class AgentSession::Impl {
 
 AgentSession::AgentSession(content::WebUI& web_ui)
     : impl_(std::make_unique<Impl>(web_ui)) {}
+AgentSession::AgentSession(BrowserWindowInterface& window)
+    : impl_(std::make_unique<Impl>(window)) {}
 AgentSession::~AgentSession() = default;
 bool AgentSession::IsValidCredentialTarget(const std::string& provider,
                                            const std::string& endpoint) {

@@ -29,6 +29,36 @@ fn start() -> Run {
     Run::new(scope(), 0).unwrap()
 }
 
+#[test]
+fn text_only_scope_requires_send_and_still_reviews_the_payload() {
+    let mut text_scope = scope();
+    text_scope.pages.clear();
+    text_scope.operations = [Operation::Send].into();
+    let mut run = Run::new(text_scope.clone(), 0).unwrap();
+    let send = Action {
+        id: 1,
+        generation: 0,
+        scope: text_scope.clone(),
+        tool: Tool::Send(b"prompt".to_vec()),
+    };
+    assert_eq!(
+        run.transition(Event::Propose(send.clone()), 1),
+        Ok(Decision::Review)
+    );
+    assert_eq!(
+        run.transition(Event::Approve(send), 2),
+        Ok(Decision::Dispatch)
+    );
+
+    text_scope.operations.insert(Operation::ReadPage);
+    assert!(matches!(
+        Run::new(text_scope.clone(), 0),
+        Err(Denial::Forbidden)
+    ));
+    text_scope.operations.clear();
+    assert!(matches!(Run::new(text_scope, 0), Err(Denial::Forbidden)));
+}
+
 fn propose(run: &mut Run, mut action: Action, now: u64) -> Result<Decision, Denial> {
     if let Some(generation) = run.generation() {
         action.generation = generation;

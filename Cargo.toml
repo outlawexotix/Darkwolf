@@ -1,4 +1,4 @@
 [workspace]
-members = ["darkwolf/agent", "darkwolf/launcher"]
+members = ["darkwolf/agent", "darkwolf/launcher", "darkwolf/updater"]
 exclude = ["darkwolf/providers"]
 resolver = "2"

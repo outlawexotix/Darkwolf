@@ -24,7 +24,7 @@ fn browser_arguments(args: Vec<OsString>, profile: Option<&Path>) -> Vec<OsStrin
     result.push(OsString::from("--no-first-run"));
     result.push(OsString::from("--no-default-browser-check"));
     if args.is_empty() {
-        result.push(OsString::from("chrome://darkwolf/"));
+        result.push(OsString::from("chrome://newtab/"));
     }
     result.extend(args);
     result
@@ -108,7 +108,7 @@ mod tests {
                 "--user-data-dir=C:/Local/Darkwolf/User Data",
                 "--no-first-run",
                 "--no-default-browser-check",
-                "chrome://darkwolf/"
+                "chrome://newtab/"
             ]
         );
     }

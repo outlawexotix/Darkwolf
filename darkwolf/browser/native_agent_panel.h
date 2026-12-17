@@ -1,0 +1,20 @@
+#ifndef DARKWOLF_BROWSER_NATIVE_AGENT_PANEL_H_
+#define DARKWOLF_BROWSER_NATIVE_AGENT_PANEL_H_
+
+#include <memory>
+
+class BrowserWindowInterface;
+
+namespace views {
+class View;
+}
+
+namespace darkwolf {
+
+// Creates browser-owned controls. The containing window must outlive the view.
+std::unique_ptr<views::View> CreateNativeAgentPanel(BrowserWindowInterface* window);
+void SuspendNativeAgentPanel(views::View* panel);
+
+}  // namespace darkwolf
+
+#endif  // DARKWOLF_BROWSER_NATIVE_AGENT_PANEL_H_

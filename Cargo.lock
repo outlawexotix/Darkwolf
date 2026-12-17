@@ -129,13 +129,22 @@ dependencies = [
 
 [[package]]
 name = "darkwolf-launcher"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "darkwolf-providers"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "darkwolf-updater"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

@@ -1,0 +1,404 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 0dabb77645..629f19907c 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -57,6 +57,15 @@
+ #include "chrome/browser/headless/headless_mode_util.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/profiles/profile.h"
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "components/omnibox/browser/autocomplete_classifier.h"
++#include "components/omnibox/browser/autocomplete_match.h"
++#include "darkwolf/browser/native_agent_panel.h"
++#include "darkwolf/browser/spatial_workspace_view.h"
++#include "ui/base/class_property.h"
++#endif
+ #include "chrome/browser/profiles/profile_attributes_entry.h"
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+@@ -429,8 +438,23 @@ using content::WebContents;
+ using input::NativeWebKeyboardEvent;
+ using web_modal::WebContentsModalDialogHost;
+ 
++#if BUILDFLAG(IS_WIN)
++// The browser view owns this detached panel while the spatial shell changes.
++struct DarkwolfAgentPanelStorage {
++  std::unique_ptr<views::View> panel;
++};
++DEFINE_UI_CLASS_PROPERTY_TYPE(DarkwolfAgentPanelStorage*)
++#endif
++
+ namespace {
+ 
++#if BUILDFLAG(IS_WIN)
++// Keep the native agent's draft and completed conversation across tab changes.
++// The browser view owns the detached panel until the spatial shell returns.
++DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(DarkwolfAgentPanelStorage,
++                                  kDarkwolfAgentPanelStorageKey)
++#endif
++
+ // The visible height of the shadow above the tabs. Clicks in this area are
+ // treated as clicks to the frame, rather than clicks to the tab.
+ const int kTabShadowSize = 2;
+@@ -1149,6 +1173,9 @@ BrowserView::~BrowserView() {
+ 
+   // These are raw pointers to child views, so they need to be set to null
+   // before `RemoveAllChildViews()` is called to avoid dangling.
++#if BUILDFLAG(IS_WIN)
++  darkwolf_spatial_ = nullptr;
++#endif
+   browser_widget_ = nullptr;
+   main_background_region_ = nullptr;
+   top_container_ = nullptr;
+@@ -1696,6 +1723,13 @@ void BrowserView::Show() {
+   }
+ 
+   OnWindowDidShow();
++#if BUILDFLAG(IS_WIN)
++  if (!darkwolf_spatial_initialized_) {
++    darkwolf_spatial_initialized_ = true;
++    darkwolf_spatial_requested_ = true;
++    ScheduleDarkwolfSpatialMode();
++  }
++#endif
+ 
+   // The fullscreen transition clears out focus, but there are some cases (for
+   // example, new window in Mac fullscreen with toolbar showing) where we need
+@@ -1714,6 +1748,112 @@ void BrowserView::Show() {
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++void BrowserView::ScheduleDarkwolfSpatialMode() {
++  if (!darkwolf_spatial_requested_ || darkwolf_spatial_) return;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&BrowserView::MaybeEnterDarkwolfSpatialMode,
++                                GetAsWeakPtr()));
++}
++
++void BrowserView::ToggleDarkwolfSpatialMode() {
++  darkwolf_spatial_requested_ = !darkwolf_spatial_requested_;
++  if (darkwolf_spatial_requested_) {
++    ScheduleDarkwolfSpatialMode();
++  } else {
++    ExitDarkwolfSpatialMode(true);
++  }
++}
++
++void BrowserView::MaybeEnterDarkwolfSpatialMode() {
++  if (!darkwolf_spatial_requested_ || darkwolf_spatial_ || !initialized_ ||
++      !GetIsNormalType() || IsFullscreen() || !multi_contents_view_ ||
++      multi_contents_view_->IsInSplitView()) return;
++  auto* profile = browser_->GetProfile();
++  auto* contents = GetActiveWebContents();
++  if (!profile || profile->IsOffTheRecord() || profile->IsGuestSession() ||
++      profile->IsSystemProfile() || !contents) return;
++  const GURL url = contents->GetLastCommittedURL();
++  if (!url.is_empty() && !url.SchemeIsHTTPOrHTTPS() &&
++      url != GURL("chrome://newtab/") && url != GURL("chrome://new-tab-page/") &&
++      url != GURL("about:blank")) return;
++  // Native WebViews may attach a WebContents to only one host at a time.
++  GetActiveContentsWebView()->SetWebContents(nullptr);
++  auto scene = std::make_unique<darkwolf::SpatialWorkspaceView>(
++      browser_, base::BindRepeating(&BrowserView::SelectDarkwolfTab, GetAsWeakPtr()),
++      base::BindRepeating(&BrowserView::NavigateDarkwolf, GetAsWeakPtr()),
++      base::BindRepeating(&BrowserView::ToggleDarkwolfSpatialMode, GetAsWeakPtr()));
++  darkwolf_spatial_ = AddChildView(std::move(scene));
++  darkwolf_spatial_->SetBoundsRect(GetLocalBounds());
++  darkwolf_spatial_->AttachTabs();
++  std::unique_ptr<views::View> panel;
++  if (auto* storage = GetProperty(kDarkwolfAgentPanelStorageKey)) {
++    panel = std::move(storage->panel);
++    ClearProperty(kDarkwolfAgentPanelStorageKey);
++  } else {
++    panel = darkwolf::CreateNativeAgentPanel(browser_);
++  }
++  darkwolf_spatial_->SetAgentPanel(std::move(panel));
++}
++
++void BrowserView::ExitDarkwolfSpatialMode(bool restore_contents) {
++  if (!darkwolf_spatial_) return;
++  auto* scene = darkwolf_spatial_.get();
++  darkwolf_spatial_ = nullptr;
++  scene->DetachTabs();
++  auto panel = scene->TakeAgentPanel();
++  if (panel) {
++    darkwolf::SuspendNativeAgentPanel(panel.get());
++    SetProperty(kDarkwolfAgentPanelStorageKey,
++                std::make_unique<DarkwolfAgentPanelStorage>(std::move(panel)));
++  }
++  RemoveChildViewT(scene);
++  if (restore_contents && multi_contents_view_) {
++    if (auto* contents = GetActiveWebContents()) {
++      GetActiveContentsWebView()->SetWebContents(contents);
++    }
++  }
++}
++
++void BrowserView::SelectDarkwolfTab(content::WebContents* contents) {
++  if (!contents) return;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&BrowserView::FinishDarkwolfTabSelection,
++                                GetAsWeakPtr(), contents->GetWeakPtr()));
++}
++
++void BrowserView::FinishDarkwolfTabSelection(
++    base::WeakPtr<content::WebContents> contents) {
++  if (!contents || !darkwolf_spatial_) return;
++  auto* strip = browser_->GetTabStripModel();
++  const int index = strip->GetIndexOfWebContents(contents.get());
++  ExitDarkwolfSpatialMode(true);
++  if (index >= 0) strip->ActivateTabAt(index);
++  ScheduleDarkwolfSpatialMode();
++}
++
++void BrowserView::NavigateDarkwolf(const std::u16string& text) {
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&BrowserView::FinishDarkwolfNavigation,
++                                GetAsWeakPtr(), text));
++}
++
++void BrowserView::FinishDarkwolfNavigation(std::u16string text) {
++  if (!darkwolf_spatial_ || text.empty()) return;
++  auto* classifier = AutocompleteClassifierFactory::GetForProfile(browser_->GetProfile());
++  if (!classifier) return;
++  AutocompleteMatch match;
++  classifier->Classify(text, false, true, metrics::OmniboxEventProto::OTHER,
++                       &match, nullptr);
++  if (!match.destination_url.is_valid()) return;
++  ExitDarkwolfSpatialMode(true);
++  NavigateParams params(browser_, match.destination_url, ui::PAGE_TRANSITION_TYPED);
++  params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
++  Navigate(&params);
++  ScheduleDarkwolfSpatialMode();
++}
++#endif
++
+ void BrowserView::ShowInactive() {
+   if (!browser_widget_->IsVisible()) {
+     browser_widget_->ShowInactive();
+@@ -2025,6 +2165,9 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+                                      int reason) {
+   CHECK(new_contents, base::NotFatalUntil::M162);
+   TRACE_EVENT0("ui", "BrowserView::OnActiveTabChanged");
++#if BUILDFLAG(IS_WIN)
++  ExitDarkwolfSpatialMode(false);
++#endif
+   views::WebView* active_contents_view = GetActiveContentsWebView();
+   bool tab_change_in_split_view =
+       IsTabChangeInSplitView(old_contents, new_contents);
+@@ -2173,8 +2316,17 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   CHECK_DEREF(TranslateController::From(browser_.get())).CloseBubble();
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++void BrowserView::OnTabWillBeRemoved(tabs::TabInterface* tab, int index) {
++  ExitDarkwolfSpatialMode(true);
++}
++#endif
++
+ void BrowserView::OnTabDetached(content::WebContents* contents,
+                                 bool was_active) {
++#if BUILDFLAG(IS_WIN)
++  ExitDarkwolfSpatialMode(!was_active);
++#endif
+   CHECK(contents, base::NotFatalUntil::M162);
+   if (!was_active) {
+     return;
+@@ -2418,6 +2570,12 @@ PinnedToolbarActions* BrowserView::GetPinnedToolbarActions() {
+ }
+ 
+ void BrowserView::SetFocusToLocationBar(bool is_user_initiated) {
++#if BUILDFLAG(IS_WIN)
++  if (darkwolf_spatial_ && IsActive()) {
++    darkwolf_spatial_->FocusAddress();
++    return;
++  }
++#endif
+   // On Windows, changing focus to the location bar causes the browser window to
+   // become active. This can steal focus if the user has another window open
+   // already. On Chrome OS, changing focus makes a view believe it has a focus
+@@ -3060,6 +3218,14 @@ void BrowserView::TitleWasSet(content::NavigationEntry* entry) {
+ 
+ void BrowserView::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
++#if BUILDFLAG(IS_WIN)
++  if (navigation_handle->IsInPrimaryMainFrame() && navigation_handle->HasCommitted()) {
++    if (darkwolf_spatial_ && !navigation_handle->GetURL().SchemeIsHTTPOrHTTPS()) {
++      ExitDarkwolfSpatialMode(true);
++    }
++    ScheduleDarkwolfSpatialMode();
++  }
++#endif
+   if (!navigation_handle->IsInPrimaryMainFrame() ||
+       !navigation_handle->HasCommitted()) {
+     return;
+@@ -3276,6 +3442,12 @@ void BrowserView::UserChangedTheme(BrowserThemeChangeType theme_change_type) {
+ }
+ 
+ void BrowserView::ShowAppMenu() {
++#if BUILDFLAG(IS_WIN)
++  if (darkwolf_spatial_) {
++    darkwolf_spatial_requested_ = false;
++    ExitDarkwolfSpatialMode(true);
++  }
++#endif
+   auto* control = ToolbarButtonProvider::From(browser_)->GetAppMenuControl();
+   if (!control) {
+     return;
+@@ -3523,6 +3695,14 @@ WebContentsModalDialogHost* BrowserView::GetWebContentsModalDialogHost() {
+ 
+ WebContentsModalDialogHost* BrowserView::GetWebContentsModalDialogHostFor(
+     content::WebContents* web_contents) {
++#if BUILDFLAG(IS_WIN)
++  // Chrome's modal hosts are anchored to the standard contents container.
++  // Restore it before the dialog is attached to prevent hidden or misplaced UI.
++  if (darkwolf_spatial_) {
++    darkwolf_spatial_requested_ = false;
++    ExitDarkwolfSpatialMode(true);
++  }
++#endif
+   ContentsContainerView* const contents_container_view =
+       multi_contents_view_->GetContentsContainerViewFor(web_contents);
+   // `contents_container_view` can be null in cases where a modal dialog is
+@@ -3547,6 +3727,10 @@ LocationBarView* BrowserView::GetLocationBarView() const {
+ // BrowserView, TabStripModelObserver implementation:
+ 
+ void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
++#if BUILDFLAG(IS_WIN)
++  ExitDarkwolfSpatialMode(true);
++  ScheduleDarkwolfSpatialMode();
++#endif
+   switch (change.type) {
+     case SplitTabChange::Type::kAdded: {
+       const tabs::TabInterface* active_tab =
+@@ -3638,6 +3822,15 @@ void BrowserView::OnTabStripModelChanged(
+     TabStripModel* tab_strip_model,
+     const TabStripModelChange& change,
+     const TabStripSelectionChange& selection) {
++#if BUILDFLAG(IS_WIN)
++  if (darkwolf_spatial_ && change.type() == TabStripModelChange::kReplaced) {
++    ExitDarkwolfSpatialMode(true);
++  }
++  if (darkwolf_spatial_) {
++    darkwolf_spatial_->ScheduleRefresh();
++  }
++  ScheduleDarkwolfSpatialMode();
++#endif
+   // When the active tab changes, elements in the omnibox can change, which
+   // can change its preferred size. Re-lay-out the toolbar to reflect the
+   // possible change.
+@@ -4695,6 +4888,17 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
+ }
+ 
+ int BrowserView::NonClientHitTest(const gfx::Point& point) {
++#if BUILDFLAG(IS_WIN)
++  if (darkwolf_spatial_) {
++    gfx::Point local(point);
++    views::View::ConvertPointToTarget(parent(), this, &local);
++    if (GetLocalBounds().Contains(local)) {
++      // Keep the system caption buttons and resize borders available.
++      if (local.y() < 40 && local.x() >= width() - 160) return HTNOWHERE;
++      return darkwolf_spatial_->IsWindowDragRegion(local) ? HTCAPTION : HTCLIENT;
++    }
++  }
++#endif
+ #if BUILDFLAG(IS_MAC)
+   // The top container while in immersive fullscreen on macOS lives in another
+   // Widget (OverlayWidgetMac). This means that BrowserView does not need to
+@@ -4976,6 +5180,11 @@ void BrowserView::Layout(PassKey) {
+   }
+ 
+   LayoutSuperclass<views::View>(this);
++#if BUILDFLAG(IS_WIN)
++  if (darkwolf_spatial_) {
++    darkwolf_spatial_->SetBoundsRect(GetLocalBounds());
++  }
++#endif
+ 
+   // TODO(jamescook): Why was this in the middle of layout code?
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+@@ -5589,6 +5798,10 @@ int BrowserView::GetClientAreaTop() {
+ }
+ 
+ void BrowserView::PrepareFullscreen(bool fullscreen) {
++#if BUILDFLAG(IS_WIN)
++  if (fullscreen) ExitDarkwolfSpatialMode(true);
++  else ScheduleDarkwolfSpatialMode();
++#endif
+   if (top_controls_slide_controller_) {
+     top_controls_slide_controller_->OnBrowserFullscreenStateWillChange(
+         fullscreen);
+diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
+index 39f1b1c431..d8e01361fe 100644
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -74,6 +74,10 @@
+ // NOTE: For more information about the objects and files in this directory,
+ // view: http://dev.chromium.org/developers/design-documents/browser-window
+ 
++#if BUILDFLAG(IS_WIN)
++namespace darkwolf { class SpatialWorkspaceView; }
++#endif
++
+ class AccessibilityFocusHighlight;
+ class BookmarkBarController;
+ class BookmarkBarView;
+@@ -157,6 +161,10 @@ class BrowserView : public BrowserWindow,
+   BrowserView& operator=(const BrowserView&) = delete;
+   ~BrowserView() override;
+ 
++#if BUILDFLAG(IS_WIN)
++  void ToggleDarkwolfSpatialMode();
++#endif
++
+   void set_browser_widget(std::unique_ptr<BrowserWidget> widget) {
+     browser_widget_ = std::move(widget);
+     paint_as_active_subscription_ =
+@@ -547,6 +555,9 @@ class BrowserView : public BrowserWindow,
+                           int index,
+                           int reason) override;
+   void OnTabDetached(content::WebContents* contents, bool was_active) override;
++#if BUILDFLAG(IS_WIN)
++  void OnTabWillBeRemoved(tabs::TabInterface* tab, int index) override;
++#endif
+   gfx::Rect GetRestoredBounds() const override;
+   ui::mojom::WindowShowState GetRestoredState() const override;
+   gfx::Rect GetBounds() const override;
+@@ -842,6 +853,18 @@ class BrowserView : public BrowserWindow,
+   void DeleteBrowserWindow() final;
+ 
+  private:
++#if BUILDFLAG(IS_WIN)
++  void MaybeEnterDarkwolfSpatialMode();
++  void ExitDarkwolfSpatialMode(bool restore_contents);
++  void SelectDarkwolfTab(content::WebContents* contents);
++  void FinishDarkwolfTabSelection(base::WeakPtr<content::WebContents> contents);
++  void NavigateDarkwolf(const std::u16string& text);
++  void FinishDarkwolfNavigation(std::u16string text);
++  void ScheduleDarkwolfSpatialMode();
++  raw_ptr<darkwolf::SpatialWorkspaceView> darkwolf_spatial_ = nullptr;
++  bool darkwolf_spatial_requested_ = false;
++  bool darkwolf_spatial_initialized_ = false;
++#endif
+   // Do not friend BrowserViewLayout. Use the BrowserViewLayoutDelegate
+   // interface to keep these two classes decoupled and testable.
+   friend class BrowserViewLayoutDelegateImpl;
+diff --git a/chrome/browser/ui/views/frame/browser_window_property_manager_win.cc b/chrome/browser/ui/views/frame/browser_window_property_manager_win.cc
+index f81af1cfc8..83c58c6492 100644
+--- a/chrome/browser/ui/views/frame/browser_window_property_manager_win.cc
++++ b/chrome/browser/ui/views/frame/browser_window_property_manager_win.cc
+@@ -71,6 +71,11 @@ void BrowserWindowPropertyManager::UpdateWindowProperties() {
+                 profile->GetPath())
+           : shell_integration::win::GetAppUserModelIdForBrowser(
+                 profile->GetPath());
++  // Keep Darkwolf's taskbar grouping and pinned icon separate from Chromium.
++  if (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL ||
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_POPUP) {
++    app_id = L"Darkwolf";
++  }
+   // Apps set their relaunch details based on app's details.
+   if (browser->GetType() == BrowserWindowInterface::Type::TYPE_APP ||
+       browser->GetType() == BrowserWindowInterface::Type::TYPE_APP_POPUP) {

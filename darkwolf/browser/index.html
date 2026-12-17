@@ -56,6 +56,7 @@
         <button data-tool="history"><svg><use href="#clock"/></svg>History</button>
         <button data-tool="bookmarks"><svg><use href="#folder"/></svg>Bookmarks</button>
         <button data-tool="settings"><svg><use href="#settings"/></svg>Settings</button>
+        <button data-tool="updates"><svg><use href="#clock"/></svg>Check for updates</button>
         <button id="extensions"><svg aria-hidden="true"><use href="#puzzle"/></svg>Extensions &amp; plugins</button>
       </div>
     </nav>
@@ -143,6 +144,7 @@
             <select id="agent-provider">
               <option value="openai">OpenAI</option>
               <option value="anthropic">Anthropic</option>
+              <option value="gemini">Google Gemini</option>
               <option value="openai-compatible">OpenAI-compatible</option>
             </select>
           </label>
@@ -168,6 +170,12 @@
         <p>Share these private pairing details only with your local MCP client.</p>
         <textarea id="agent-pairing-details" readonly rows="3" aria-label="Private pairing details"></textarea>
         <button id="select-pairing">Select pairing details</button>
+        <button id="antigravity-config-button" type="button">Set up Google Antigravity</button>
+        <div id="antigravity-config-panel" hidden>
+          <p>Merge this server into Antigravity's MCP configuration. It contains a temporary secret.</p>
+          <textarea id="antigravity-config" readonly rows="8" aria-label="Private Antigravity MCP configuration"></textarea>
+          <button id="select-antigravity-config" type="button">Select configuration</button>
+        </div>
         <button id="stop-pairing">End pairing</button>
         <div id="agent-proposal" hidden>
           <h3>Proposed task</h3>

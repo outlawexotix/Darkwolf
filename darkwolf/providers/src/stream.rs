@@ -116,9 +116,16 @@ impl<P: Provider> SseStream<P> {
         if self.failed {
             return Err(Error::Failed);
         }
-        if !self.done || !self.line.is_empty() || !self.frame.is_empty() {
+        if !self.line.is_empty() || !self.frame.is_empty() {
             self.failed = true;
             return Err(Error::Malformed);
+        }
+        if !self.done {
+            if let Err(error) = self.provider.finish() {
+                self.failed = true;
+                return Err(error);
+            }
+            self.done = true;
         }
         Ok(())
     }
