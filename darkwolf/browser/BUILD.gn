@@ -1,0 +1,72 @@
+import("//mojo/public/tools/bindings/mojom.gni")
+import("//ui/webui/resources/tools/build_webui.gni")
+
+mojom("mojo_bindings") {
+  sources = [ "overview.mojom" ]
+  webui_module_path = "/"
+}
+
+build_webui("build") {
+  grd_prefix = "darkwolf"
+  static_files = [
+    "index.html",
+    "status.css",
+  ]
+  ts_files = [
+    "agent_panel.ts",
+    "floating_panels.ts",
+    "scene.ts",
+    "status.ts",
+    "tab_toss.ts",
+  ]
+  mojo_files = [ "$target_gen_dir/overview.mojom-webui.ts" ]
+  mojo_files_deps = [ ":mojo_bindings_ts__generator" ]
+  ts_deps = [ "//ui/webui/resources/mojo:build_ts" ]
+  webui_context_type = "trusted"
+}
+
+source_set("browser") {
+  sources = [
+    "agent_credentials.cc",
+    "agent_credentials.h",
+    "agent_pairing.cc",
+    "agent_pairing.h",
+    "agent_session.cc",
+    "agent_session.h",
+    "darkwolf_ui.cc",
+    "darkwolf_ui.h",
+  ]
+  public_deps = [
+    ":mojo_bindings",
+    "//content/public/browser",
+    "//mojo/public/cpp/bindings",
+    "//ui/webui",
+  ]
+  deps = [
+    ":resources",
+    "//base",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui:ui_features",
+    "//chrome/browser/ui/tabs:tab_group",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/thumbnails",
+    "//chrome/common",
+    "//components/prefs",
+    "//components/tabs:public",
+    "//content/public/common",
+    "//darkwolf/agent:bridge",
+    "//darkwolf/mcp-bridge:bridge",
+    "//extensions/browser",
+    "//extensions/common",
+    "//net",
+    "//services/network/public/cpp:cpp",
+    "//services/network/public/mojom",
+    "//ui/accessibility:ax_base",
+    "//url",
+  ]
+  libs = [
+    "advapi32.lib",
+    "bcrypt.lib",
+  ]
+}

@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import playwright from 'playwright-core';
+const {chromium}=playwright;
+const browser=await chromium.launch({executablePath:process.env.DARKWOLF_TEST_BROWSER,headless:true,timeout:150000,
+  args:process.env.DARKWOLF_TEST_CPU?['--disable-gpu']:[]});
+try {
+  const p=await browser.newPage({viewport:{width:1440,height:920},hasTouch:true});
+  const errors=[];
+  p.on('pageerror',e=>errors.push(e.message));
+  p.on('request',r=>{if(!r.url().startsWith('file:'))errors.push(r.url())});
+  p.setDefaultTimeout(90000);
+  await p.goto(new URL('index.html',import.meta.url).href,{waitUntil:'domcontentloaded'});
+  const click=id=>p.locator('#'+id).click();
+  const action=name=>p.locator('[data-action="'+name+'"]').click();
+  const shot=name=>process.env.DARKWOLF_SKIP_SHOTS?undefined:p.screenshot({path:'dist/'+name+'.png'});
+  const key=k=>p.keyboard.press(k);
+  await p.waitForSelector('[role=option]');
+  await shot('overview');
+  console.log('Preview planes', await p.locator('.plane').count());
+  assert.equal(await p.locator('.protected article').count(),0);
+  await key('ArrowRight');
+  assert.equal(await p.locator('#caption').textContent(),'Cedar Lake');
+  await key('Escape');
+  assert.ok(await p.locator('#overview:focus').count());
+  await p.locator('#groups button').first().click();
+  await key('Escape');
+  assert.equal(await p.locator('#groups button:focus').count(),1);
+  await p.locator('#groups button').first().click();
+  await click('overview');
+  assert.equal(await p.locator('#groups button:focus').count(),1);
+  await click('agent');
+  await action('choose');
+  await key('Escape');
+  assert.equal(await p.locator('[data-action=choose]:focus').count(),1);
+  await action('choose');
+  await click('overview');
+  assert.equal(await p.locator('[data-action=choose]:focus').count(),1);
+  await click('back');
+  for(let i=0;i<8;i++){
+    await click('overview');
+    await key('Escape');
+    assert.equal(await p.locator('.plane').count(),0);
+  }
+  await click('overview');
+  await click('select');
+  await click('next');
+  await click('select');
+  await action('review');
+  const text=await p.locator('pre').textContent();
+  assert.match(text,/Cedar Lake/);
+  assert.doesNotMatch(text,/Route atlas/);
+  await shot('review');
+  await action('approve');
+  await p.getByText('Comparing pages',{exact:true}).waitFor();
+  assert.equal(await p.locator('[data-action=pause]:focus').count(),1);
+  await p.locator('#overview').focus();
+  await p.getByText('Comparison complete',{exact:true}).waitFor();
+  assert.equal(await p.locator('#overview:focus').count(),1);
+  await action('new');
+  await action('choose');
+  await click('select');
+  await click('next');
+  await click('select');
+  await p.getByLabel('Task').fill('Compare');
+  await action('review');
+  await action('approve');
+  await p.getByText('Comparing pages',{exact:true}).waitFor();
+  await click('back');
+  assert.match(await p.locator('#agent').textContent(),/Paused/);
+  await click('agent');
+  await action('resume');
+  await p.setViewportSize({width:375,height:667});
+  assert.ok(await p.locator('#stop').isVisible());
+  await shot('narrow');
+  await click('stop');
+  await click('back');
+  assert.ok(await p.locator('.flat').count());
+  await p.getByRole('option',{name:/Alpine Pass/}).tap();
+  assert.equal(await p.locator('#caption').textContent(),'Alpine Pass');
+  await p.setViewportSize({width:1200,height:800});
+  for(const mode of [{reducedMotion:'reduce'},{reducedMotion:'no-preference',forcedColors:'active'}]){
+    await p.emulateMedia(mode);
+    await p.locator('.flat').waitFor();
+    assert.equal(await p.locator('.plane').count(),0);
+  }
+  assert.deepEqual(errors,[]);
+  console.log('Browser smoke checks passed');
+} finally { await browser.close(); }

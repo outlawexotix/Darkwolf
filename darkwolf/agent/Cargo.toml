@@ -1,0 +1,15 @@
+[package]
+name = "darkwolf-agent"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+cxx-bridge = ["dep:cxx"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+darkwolf-providers = { path = "../providers" }
+cxx = { version = "=1.0.205", optional = true }

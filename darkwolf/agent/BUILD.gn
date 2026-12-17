@@ -1,0 +1,22 @@
+import("//build/rust/rust_static_library.gni")
+
+# The C++ caller passes browser-owned values through the generated CXX header.
+rust_static_library("bridge") {
+  unsafe_globally_unique_crate_name = "darkwolf_agent"
+  allow_unsafe = true  # CXX generates unsafe FFI glue.
+  crate_root = "src/lib.rs"
+  edition = "2021"
+  sources = [
+    "src/bridge.rs",
+    "src/codec.rs",
+    "src/coordinator.rs",
+    "src/lib.rs",
+  ]
+  features = [ "cxx-bridge" ]
+  cxx_bindings = [ "src/bridge.rs" ]
+  deps = [
+    "//darkwolf/providers:providers",
+    "//third_party/rust/serde/v1:lib",
+    "//third_party/rust/serde_json/v1:lib",
+  ]
+}

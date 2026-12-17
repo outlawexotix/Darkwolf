@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Darkwolf Native Probe",
+  "version": "1.0.0",
+  "description": "Checks the Darkwolf native messaging ping and status protocol.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA485XcCTT8DHA5EKc/dxZdDrUs9CkTRvy6+TF08usnyn4M29mzMvrvLOLI6XbJ9qVHtrShEtOw1UAQwzBdihvwqFLW7gSLqhloKw4pdYdFCR3UrtJaajIOJ1QNA25rEMOK3Wi7+t74dpzFSKlEr5+lbUcLjmJvfXRU2304UB5FZHeNrsN1+Zs3zJY8WWwFCWCMgbKuUrwRdW08VpKm1Co3G1lnTHzf9vev4Fx9JbEpYpw26MU7NsGqsdpuMjMFic+u99bVt6M3B2PzCBKzuIky/VAxfDsZkjXxnRF0u5AXj21jVeK9HLZZ3NqpBevggr2bQt83Hb8Qr/xhwdpusZGEQIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "action": {
+    "default_title": "Darkwolf Native Probe",
+    "default_popup": "popup.html"
+  }
+}

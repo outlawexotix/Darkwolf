@@ -1,0 +1,15 @@
+import("//build/rust/rust_static_library.gni")
+
+# Offline codecs shared by Cargo tests and the Chromium bridge.
+rust_static_library("providers") {
+  unsafe_globally_unique_crate_name = "darkwolf_providers"
+  crate_root = "src/lib.rs"
+  edition = "2021"
+  sources = [
+    "src/anthropic.rs",
+    "src/lib.rs",
+    "src/openai.rs",
+    "src/stream.rs",
+  ]
+  deps = [ "//third_party/rust/serde_json/v1:lib" ]
+}

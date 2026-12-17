@@ -1,0 +1,14 @@
+/.superpowers/
+/.work/
+/.codex-attachments/
+/release/
+/target/
+/chromium/
+/depot_tools/
+/evidence/
+/docs/installed-inventory.json
+/inventory.py
+node_modules/
+dist/
+__pycache__/
+*.py[cod]

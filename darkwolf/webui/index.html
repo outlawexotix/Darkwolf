@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self'; style-src 'self'; connect-src 'none'">
+<title>Darkwolf · Synthetic demo</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="icon" href="wolf.svg">
+<script defer src="dist/preview.js"></script>
+</head>
+<body>
+<header class="toolbar">
+  <strong class="brand"><img src="wolf.svg" width="32" alt="">Darkwolf</strong>
+  <button id="overview"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Tab overview</button>
+  <output id="address" aria-label="Open sample origin"></output>
+  <span class="demo">Synthetic demo</span>
+  <button id="agent" aria-controls="panel"><svg viewBox="0 0 24 24"><path d="m10 4 2.6 6.4L19 13l-6.4 2.6L10 22l-2.6-6.4L1 13l6.4-2.6ZM19 1v7m-3.5-3.5h7"/></svg><span>Agent</span></button>
+</header>
+<div id="workspace">
+  <div id="browser">
+    <nav aria-label="Workspace">
+      <h3>Workspace</h3>
+      <div id="groups"></div>
+      <h3>Open tabs</h3>
+      <div id="tabs"></div>
+    </nav>
+    <main>
+      <section id="deck">
+        <div class="tools">
+          <h1>Tab overview</h1>
+          <input type="search" placeholder="Filter open tabs" aria-label="Filter open tabs">
+          <button id="flat">List view</button>
+          <button id="close" aria-label="Close overview" title="Close overview (Esc)">×</button>
+        </div>
+        <div id="previews" role="listbox" tabindex="0" aria-label="Tab previews"></div>
+        <div class="caption">
+          <button id="prev" aria-label="Previous tab">‹</button>
+          <div><small id="position"></small><h2 id="caption"></h2><span id="origin"></span></div>
+          <button id="next" aria-label="Next tab">›</button>
+        </div>
+        <div class="actions"><button id="open" class="primary">Open tab</button><button id="select">Select for agent</button></div>
+        <div class="hints"><kbd>←</kbd> <kbd>→</kbd> Move <kbd>Enter</kbd> Open <kbd>Esc</kbd> Close</div>
+      </section>
+      <section id="page" hidden aria-label="Sample page"></section>
+    </main>
+  </div>
+  <aside id="panel" hidden aria-label="Agent">
+    <header><strong>Agent</strong><button id="stop" hidden>Stop</button><button id="back">Back</button></header>
+    <select id="provider" aria-label="Mock provider"><option value="openai">OpenAI-compatible · mock</option><option value="anthropic">Anthropic · mock</option><option value="offline">Offline · mock</option></select>
+    <small id="endpoint"></small>
+    <small id="scope"></small>
+    <div id="run"></div>
+  </aside>
+</div>
+<div id="announcement" class="sr" role="status"></div>
+</body></html>

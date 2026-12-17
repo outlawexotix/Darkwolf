@@ -1,0 +1,52 @@
+module darkwolf.mojom;
+
+// IDs belong to one snapshot of the current window and are never tab indices.
+struct TabSnapshot {
+  string id;
+  string title;
+  string origin;
+  bool pinned;
+  string group;
+};
+
+// Only extensions visible in Chromium's extension settings are included.
+struct ExtensionSnapshot {
+  string id;
+  string name;
+  string version;
+  string state;
+};
+
+// Status contains no credentials or unreviewed page content.
+struct AgentStatus {
+  string state;
+  string provider;
+  string endpoint;
+  string output;
+  string error;
+};
+
+interface TabOverview {
+  GetTabs() => (array<TabSnapshot> tabs);
+  // Returns Chromium's cached JPEG preview when available and enabled.
+  GetPreview(string id) => (array<uint8> jpeg);
+  ActivateTab(string id) => (bool success);
+  OpenPage(string address) => (bool success);
+  OpenTool(string tool) => (bool success);
+  GetExtensions() => (array<ExtensionSnapshot> extensions);
+  OpenExtension(string id) => (bool success);
+  // Only the trusted workspace can select documents and review their export.
+  PrepareAgent(array<string> tab_ids, string provider, string endpoint,
+               string model, string api_key, bool use_saved_key, string prompt) =>
+      (bool success, string review_id, string outbound_text, string error);
+  ApproveAgent(string review_id) => (bool success, string error);
+  GetAgentStatus() => (AgentStatus status);
+  StopAgent() => (bool success);
+  // Saved credentials never cross into the renderer.
+  SaveAgentCredential(string provider, string endpoint, string api_key) => (bool success);
+  DeleteAgentCredential(string provider, string endpoint) => (bool success);
+  StartAgentPairing(array<string> tab_ids) => (bool success, string descriptor, string error);
+  GetAgentProposal() => (bool paired, string id, string prompt);
+  ResolveAgentProposal(string id, bool accepted) => (bool success);
+  StopAgentPairing() => (bool success);
+};

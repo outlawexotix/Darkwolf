@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Darkwolf 3D Workspace</title>
+  <link rel="stylesheet" href="status.css">
+  <script type="module" src="status.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="wolf" viewBox="0 0 100 100">
+      <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">
+        <path d="M12 7 37 25 50 17 63 25 88 7 84 44 91 62 72 69 59 91 50 96 41 91 28 69 9 62 16 44Z"/>
+        <path d="m12 7 13 35 12-17 13 17 13-17 12 17L88 7M16 44l9-2 15 16-12 11m56-25-9-2-15 16 12 11M25 42l25 13 25-13M40 58l10-3 10 3-5 17-5 7-5-7ZM28 69l17 6 5 21 5-21 17-6M37 25l13 17 13-17"/>
+        <path fill="currentColor" stroke="none" d="m25 49 16 8-9 2zm50 0-16 8 9 2zM43 73h14l-7 8z"/>
+      </g>
+    </symbol>
+    <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-3 8-8 11-5-3-8-6-8-11V5Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m8 12 3 3 5-6" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v12H3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 6v6l4 3" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="m9 3 1-1h4l1 3 3 1 3-1 2 4-2 2v3l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-3L1 9l2-4 3 1 3-1Z" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="puzzle" viewBox="0 0 24 24"><path d="M4 5h6V4a3 3 0 0 1 6 0v1h4v6h1a3 3 0 0 1 0 6h-1v4h-6v-1a3 3 0 0 0-6 0v1H4v-6h1a3 3 0 0 0 0-6H4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  </svg>
+  <header class="masthead">
+    <div class="brand">
+      <div class="brand-emblem"><svg aria-hidden="true"><use href="#wolf"/></svg></div>
+      <div><h1>DARKWOLF <span>3D</span></h1><p>SPATIAL WORKSPACE</p></div>
+    </div>
+    <div class="head-actions">
+      <span class="connection"><i></i> Local workspace</span>
+      <button id="refresh">Refresh tabs</button>
+      <button id="close" aria-label="Close overview">×</button>
+    </div>
+  </header>
+  <div class="tab-area">
+    <div class="strip-label"><span>SPATIAL TABS</span><span id="position"></span></div>
+    <div id="stage">
+      <canvas id="scene" aria-hidden="true" hidden></canvas>
+      <div id="deck" role="listbox" aria-label="Open web tabs" tabindex="0"></div>
+      <button id="hub-card" aria-label="Show Darkwolf 3D Hub">
+        <span class="face"><strong>Darkwolf 3D Hub</strong><span class="mini-preview"><svg aria-hidden="true"><use href="#wolf"/></svg></span></span>
+      </button>
+      <div id="info" role="status">Loading tabs…</div>
+    </div>
+  </div>
+  <div id="layout">
+    <nav aria-label="Workspace navigation">
+      <button id="hub" class="nav-main" aria-pressed="true"><svg><use href="#cube"/></svg>3D Workspace</button>
+      <div class="nav-section"><h2><svg><use href="#folder"/></svg>Spatial tabs</h2>
+        <input id="filter" type="search" aria-label="Filter open tabs" placeholder="Filter tabs">
+        <div id="groups"></div>
+      </div>
+      <div class="nav-section">
+        <button data-tool="history"><svg><use href="#clock"/></svg>History</button>
+        <button data-tool="bookmarks"><svg><use href="#folder"/></svg>Bookmarks</button>
+        <button data-tool="settings"><svg><use href="#settings"/></svg>Settings</button>
+        <button id="extensions"><svg aria-hidden="true"><use href="#puzzle"/></svg>Extensions &amp; plugins</button>
+      </div>
+    </nav>
+    <main>
+      <form id="address-form">
+        <label for="address" class="sr-only">Open a web address</label>
+        <span aria-hidden="true">⌁</span>
+        <input id="address" type="text" placeholder="Enter a web address" autocomplete="off" spellcheck="false">
+        <button type="submit" aria-label="Open web address">Go ↗</button>
+      </form>
+      <section class="browser-window" aria-label="Workspace browser panel">
+        <div class="windowbar"><span class="lights"><i></i><i></i><i></i></span><span id="window-title">Darkwolf 3D Hub</span></div>
+        <div id="home-panel" class="hub-content">
+          <div class="hub-copy">
+            <p class="eyebrow">DARKWOLF WORKSPACE</p>
+            <h2>Darkwolf 3D Hub</h2>
+            <p>Explore your open tabs in a spatial workspace. Choose a tab above or enter an address to browse.</p>
+            <div class="hub-actions">
+              <button id="explore">Explore tabs</button>
+              <button data-tool="settings">Browser settings</button>
+            </div>
+          </div>
+          <svg id="mesh" viewBox="0 0 400 270" aria-hidden="true"></svg>
+          <div class="hub-features">
+            <h3>Workspace tools</h3>
+            <div class="feature-row">
+              <button id="feature-tabs"><svg aria-hidden="true"><use href="#cube"/></svg><span>Spatial tabs</span></button>
+              <button data-tool="bookmarks"><svg aria-hidden="true"><use href="#folder"/></svg><span>Bookmarks</span></button>
+              <button data-tool="history"><svg aria-hidden="true"><use href="#clock"/></svg><span>History</span></button>
+              <button id="feature-extensions"><svg aria-hidden="true"><use href="#puzzle"/></svg><span>Extensions</span></button>
+            </div>
+          </div>
+        </div>
+        <div id="tab-panel" class="hub-content" hidden>
+          <div class="hub-copy">
+            <p class="eyebrow">SELECTED WEB TAB</p>
+            <h2 id="title" dir="auto"></h2>
+            <bdi id="origin" dir="ltr"></bdi>
+            <div class="hub-actions"><button id="open" disabled>Open tab ↗</button></div>
+          </div>
+          <svg class="tab-mark" aria-hidden="true"><use href="#wolf"/></svg>
+        </div>
+        <div class="window-footer">
+          <span>Darkwolf workspace</span>
+          <div id="selection">
+            <button id="prev" aria-label="Previous tab">‹</button>
+            <button id="next" aria-label="Next tab">›</button>
+          </div>
+        </div>
+      </section>
+      <p id="action-status" role="status"></p>
+    </main>
+    <aside aria-label="Workspace tools">
+      <section class="side-panel agent-panel">
+        <h2><svg class="wolf-small"><use href="#wolf"/></svg>WOLF-AI Companion</h2>
+        <div class="agent-emblem"><svg aria-hidden="true"><use href="#wolf"/></svg></div>
+        <p id="agent-indicator" class="muted">Choose tabs and a provider to begin.</p>
+        <button id="open-agent">Open agent</button>
+      </section>
+      <section class="side-panel metrics">
+        <h2><svg><use href="#shield"/></svg>Workspace metrics</h2>
+        <div class="metric-row">
+          <div><strong id="metric-tabs">0</strong><span>Web tabs</span></div>
+          <div><strong id="metric-https">0</strong><span>HTTPS</span></div>
+          <div><strong id="metric-pinned">0</strong><span>Pinned</span></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <dialog id="agent-dialog" aria-labelledby="agent-title">
+    <div class="extensions-heading">
+      <h2 id="agent-title">WOLF-AI Companion</h2>
+      <button id="close-agent" aria-label="Close agent">×</button>
+    </div>
+      <p>Select two web tabs to compare. Review the request before sending it to your provider.</p>
+    <form id="agent-form">
+      <fieldset id="agent-fields">
+        <legend>Agent request</legend>
+        <div class="agent-field">
+          <span id="agent-tabs-label">Selected tabs</span>
+          <div id="agent-tabs" role="group" aria-labelledby="agent-tabs-label"></div>
+        </div>
+        <div class="agent-columns">
+          <label>Provider
+            <select id="agent-provider">
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="openai-compatible">OpenAI-compatible</option>
+            </select>
+          </label>
+          <label>Model <input id="agent-model" required maxlength="200" placeholder="Model name"></label>
+        </div>
+        <label>Endpoint <input id="agent-endpoint" type="url" required maxlength="2048"
+          value="https://api.openai.com/v1/chat/completions"></label>
+        <label>API key <input id="agent-key" type="password" autocomplete="off" maxlength="4096"
+          placeholder="Kept in memory for this request"></label>
+          <label class="agent-check"><input id="agent-use-saved" type="checkbox"> Use saved key for this endpoint</label>
+          <div class="agent-credential-actions">
+            <button id="agent-save-key" type="button">Save key to Windows</button>
+            <button id="agent-delete-key" type="button">Forget saved key</button>
+          </div>
+        <label>Prompt <textarea id="agent-prompt" rows="4" required maxlength="12000"
+          placeholder="What should the agent compare?"></textarea></label>
+        <button id="prepare-agent" type="submit">Prepare review</button>
+          <button id="pair-agent" type="button">Pair external agent</button>
+      </fieldset>
+    </form>
+      <section id="agent-pairing" hidden aria-labelledby="agent-pairing-title">
+        <h3 id="agent-pairing-title">External agent pairing</h3>
+        <p>Share these private pairing details only with your local MCP client.</p>
+        <textarea id="agent-pairing-details" readonly rows="3" aria-label="Private pairing details"></textarea>
+        <button id="select-pairing">Select pairing details</button>
+        <button id="stop-pairing">End pairing</button>
+        <div id="agent-proposal" hidden>
+          <h3>Proposed task</h3>
+          <pre id="agent-proposal-text" tabindex="0"></pre>
+          <button id="accept-proposal">Copy to draft</button>
+          <button id="decline-proposal">Decline</button>
+        </div>
+        <p id="pairing-status" role="status" aria-live="polite"></p>
+      </section>
+    <section id="agent-review" hidden aria-labelledby="agent-review-title">
+      <h3 id="agent-review-title">Review outbound request</h3>
+      <p>Destination <strong id="agent-destination"></strong></p>
+      <pre id="agent-outbound" tabindex="0"></pre>
+      <button id="approve-agent">Send this request</button>
+      <button id="cancel-review">Cancel review</button>
+    </section>
+    <section id="agent-result" hidden aria-labelledby="agent-result-title">
+      <h3 id="agent-result-title">Response</h3>
+      <pre id="agent-output" tabindex="0"></pre>
+    </section>
+    <p id="agent-status" role="status" aria-live="polite"></p>
+    <button id="stop-agent" hidden>Stop</button>
+  </dialog>
+  <dialog id="extensions-dialog" aria-labelledby="extensions-title">
+    <div class="extensions-heading">
+      <h2 id="extensions-title">Extensions &amp; plugins</h2>
+      <button id="close-extensions" aria-label="Close extensions">×</button>
+    </div>
+    <p>Inspect installed extensions and open their settings. Native plugins connect through an extension’s native messaging permission.</p>
+    <div id="extension-list" aria-live="polite"></div>
+    <div class="extensions-actions">
+      <button data-tool="extensions">Manage extensions</button>
+      <button data-tool="extension-store">Browse Web Store</button>
+      <button id="refresh-extensions">Refresh list</button>
+    </div>
+    <p id="extension-status" role="status"></p>
+  </dialog>
+  <footer class="dock">
+    <div class="dock-tools">
+      <button data-tool="bookmarks">Bookmarks</button>
+      <button id="mode">List view</button>
+      <button id="spatial" hidden aria-pressed="false">3D view</button>
+    </div>
+    <div id="camera" hidden>
+      <button id="orbit" aria-pressed="true">Orbit</button>
+      <button id="pan" aria-pressed="false">Pan</button>
+      <span>Drag background to orbit · Grab tabs to toss · Scroll to zoom</span>
+      <button id="zoom-out" aria-label="Zoom out">−</button>
+      <button id="zoom-in" aria-label="Zoom in">+</button>
+      <button id="reset-camera">Reset view</button>
+      <span id="floating-controls" hidden>
+        <button id="float-toggle" aria-pressed="true">Float panels</button>
+        <button id="orbit-pause" aria-pressed="false">Pause orbit</button>
+        <button id="reset-panels">Reset panels</button>
+      </span>
+    </div>
+    <span id="panel-status" class="sr-only" role="status"></span>
+  </footer>
+</body>
+</html>

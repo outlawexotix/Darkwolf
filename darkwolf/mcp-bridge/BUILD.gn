@@ -1,0 +1,26 @@
+import("//build/rust/rust_static_library.gni")
+
+rust_static_library("bridge") {
+  unsafe_globally_unique_crate_name = "darkwolf_mcp_bridge"
+  allow_unsafe = true  # Windows API and CXX bindings.
+  crate_root = "src/lib.rs"
+  edition = "2021"
+  sources = [
+    "src/bridge.rs",
+    "src/gate.rs",
+    "src/lib.rs",
+    "src/windows_pipe.rs",
+  ]
+  features = [ "cxx-bridge" ]
+  cxx_bindings = [ "src/bridge.rs" ]
+  deps = [
+    "//third_party/rust/serde/v1:lib",
+    "//third_party/rust/serde_json/v1:lib",
+  ]
+  if (is_win) {
+    libs = [
+      "advapi32.lib",
+      "bcrypt.lib",
+    ]
+  }
+}

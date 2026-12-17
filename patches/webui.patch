@@ -1,0 +1,193 @@
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -180,6 +180,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/webui/conflicts/conflicts_ui.h"
++#include "darkwolf/browser/darkwolf_ui.h"
+ #include "chrome/browser/ui/webui/default_browser/visual_guided_setter_ui.h"
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+@@ -458,6 +459,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+   map.AddWebUIConfig(std::make_unique<ConflictsUIConfig>());
++  map.AddWebUIConfig(std::make_unique<darkwolf::DarkwolfUIConfig>());
+   map.AddWebUIConfig(std::make_unique<VisualGuidedSetterUIConfig>());
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -248,7 +248,10 @@
+   }
+ 
+   if (is_win) {
+-    deps += [ "//chrome/browser/ui/webui/conflicts" ]
++    deps += [
++      "//chrome/browser/ui/webui/conflicts",
++      "//darkwolf/browser:browser",
++    ]
+   }
+ 
+   if (enable_extensions_core) {
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -322,7 +322,11 @@
+     }
+ 
+     if (is_win) {
+-      sources += [ "$root_gen_dir/chrome/conflicts_resources.pak" ]
++      sources += [
++        "$root_gen_dir/chrome/conflicts_resources.pak",
++        "$root_gen_dir/chrome/darkwolf_resources.pak",
++      ]
++      deps += [ "//darkwolf/browser:resources" ]
+     }
+ 
+     if (is_chromeos) {
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1651,6 +1651,11 @@
+     "includes": [9300],
+   },
+ 
++  "<(SHARED_INTERMEDIATE_DIR)/darkwolf/browser/resources.grd": {
++    "META": {"sizes": {"includes": [10]}},
++    "includes": [9310],
++  },
++
+   "device/bluetooth/bluetooth_strings.grd": {
+     "messages": [9320],
+   },
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1706,6 +1706,7 @@
+   }
+ 
+   if (is_win) {
++    deps += [ "//darkwolf/browser:browser" ]
+     sources += [
+       "chrome_browser_main_win.cc",
+       "chrome_browser_main_win.h",
+--- a/chrome/browser/chrome_browser_interface_binders_webui.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui.cc
+@@ -40,6 +40,10 @@
+ #include "chrome/browser/ui/webui/usb_internals/usb_internals.mojom.h"
+ #include "chrome/browser/ui/webui/usb_internals/usb_internals_ui.h"
+ #include "chrome/common/webui_url_constants.h"
++#if BUILDFLAG(IS_WIN)
++#include "darkwolf/browser/darkwolf_ui.h"
++#include "darkwolf/browser/overview.mojom.h"
++#endif
+ #include "components/actor/public/mojom/actor_internals.mojom.h"
+ #include "components/commerce/content/browser/commerce_internals_ui.h"
+ #include "components/commerce/core/internals/mojom/commerce_internals.mojom.h"
+@@ -238,6 +242,11 @@
+       site_engagement::mojom::SiteEngagementDetailsProvider, SiteEngagementUI>(
+       map);
+ 
++#if BUILDFLAG(IS_WIN)
++  RegisterWebUIControllerInterfaceBinder<darkwolf::mojom::TabOverview,
++                                         darkwolf::DarkwolfUI>(map);
++#endif
++
+   RegisterWebUIControllerInterfaceBinder<::mojom::UsbInternalsPageHandler,
+                                          UsbInternalsUI>(map);
+ 
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -285,6 +285,7 @@
+ #define IDC_CHROME_ENTERPRISE_RELEASE_NOTES 40305
+ #define IDC_SHOW_TTC_MENU 40306
+ #define IDC_OPEN_OTHER_DEVICE_TAB 40307
++#define IDC_DARKWOLF_WORKSPACE 40308
+
+ // Spell-check
+ #define IDC_SPELLCHECK_SUGGESTION_0     41000
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -73,6 +73,8 @@
+ #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
+ #include "chrome/browser/ui/lens/lens_string_utils.h"
+ #include "chrome/browser/ui/managed_ui.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/profiles/profile_colors_util.h"
+ #include "chrome/browser/ui/profiles/profile_view_utils.h"
+ #include "chrome/browser/ui/safety_hub/menu_notification_service_factory.h"
+@@ -165,6 +167,7 @@
+ #include "ui/base/models/button_menu_item_model.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/models/menu_separator_types.h"
++#include "ui/base/page_transition_types.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_id.h"
+@@ -176,6 +179,7 @@
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/gfx/text_elider.h"
+ #include "ui/menus/simple_menu_model.h"
++#include "url/gurl.h"
+
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING) || BUILDFLAG(IS_CHROMEOS)
+ #include "base/feature_list.h"
+@@ -247,6 +251,15 @@
+ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(HelpMenuModel, kReportUnsafeSiteMenuItem);
+
+ namespace {
++
++#if BUILDFLAG(IS_WIN)
++bool CanOpenDarkwolfWorkspace(BrowserWindowInterface* browser) {
++  auto* profile = browser->GetProfile();
++  return browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         !profile->IsOffTheRecord() && !profile->IsGuestSession() &&
++         !profile->IsSystemProfile();
++}
++#endif
+
+ ////////////////////////////////////////////////////////////////////////////////
+ // AddItemWithStringIdAndVectorIcon
+@@ -1284,6 +1297,18 @@
+ }
+
+ void AppMenuModel::ExecuteCommand(int command_id, int event_flags) {
++#if BUILDFLAG(IS_WIN)
++  if (command_id == IDC_DARKWOLF_WORKSPACE) {
++    if (CanOpenDarkwolfWorkspace(browser_)) {
++      NavigateParams params(browser_, GURL("chrome://darkwolf/"),
++                            ui::PAGE_TRANSITION_AUTO_BOOKMARK);
++      params.disposition =
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++      Navigate(&params);
++    }
++    return;
++  }
++#endif
+   GlobalError* error =
+       GlobalErrorServiceFactory::GetForProfile(browser_->GetProfile())
+           ->GetGlobalErrorByMenuItemCommandID(command_id);
+@@ -2063,6 +2088,11 @@
+ }
+
+ bool AppMenuModel::IsCommandIdEnabled(int command_id) const {
++#if BUILDFLAG(IS_WIN)
++  if (command_id == IDC_DARKWOLF_WORKSPACE) {
++    return CanOpenDarkwolfWorkspace(browser_);
++  }
++#endif
+   GlobalError* error =
+       GlobalErrorServiceFactory::GetForProfile(browser_->GetProfile())
+           ->GetGlobalErrorByMenuItemCommandID(command_id);
+@@ -2170,6 +2200,12 @@
+   AddItemWithStringIdAndVectorIcon(
+       this, IDC_NEW_TAB, new_tab_string_id,
+       features::IsRoundedIconsEnabled() ? kTabIcon : kNewTabRefreshOldIcon);
++
++#if BUILDFLAG(IS_WIN)
++  if (CanOpenDarkwolfWorkspace(browser_)) {
++    AddItem(IDC_DARKWOLF_WORKSPACE, u"Darkwolf spatial workspace");
++  }
++#endif
+
+   AddItemWithStringIdAndVectorIcon(
+       this, IDC_NEW_WINDOW, IDS_NEW_WINDOW,

@@ -1,0 +1,21 @@
+body {
+  box-sizing: border-box;
+  width: 290px;
+  margin: 0;
+  padding: 18px;
+  color: #f5eff0;
+  background: #191519;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+h1 { margin: 0; font-size: 21px; }
+button {
+  padding: 8px 14px;
+  border: 1px solid #ff8891;
+  border-radius: 6px;
+  color: #fff;
+  background: #8d2736;
+  cursor: pointer;
+}
+button:disabled { opacity: .65; cursor: wait; }
+button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+#result { overflow-wrap: anywhere; }
