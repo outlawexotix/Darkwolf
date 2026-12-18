@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "darkwolf-launcher"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "darkwolf-providers"
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "darkwolf-updater"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
