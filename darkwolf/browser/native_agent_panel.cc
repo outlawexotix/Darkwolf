@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/timer.h"
@@ -24,6 +25,7 @@
 #include "content/public/browser/web_contents.h"
 #include "darkwolf/browser/agent_credentials.h"
 #include "darkwolf/browser/agent_endpoints.h"
+#include "darkwolf/browser/agent_pairing.h"
 #include "darkwolf/browser/agent_session.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/color/color_id.h"
@@ -191,7 +193,9 @@ std::string Text(views::Textfield* field) {
 class NativeAgentPanel : public views::View {
  public:
   explicit NativeAgentPanel(BrowserWindowInterface& window)
-      : window_(window.GetWeakPtr()), session_(window) {
+      : window_(window.GetWeakPtr()), session_(window), pairing_(window) {
+    session_.SetStatusCallback(base::BindRepeating(
+        &NativeAgentPanel::OnSessionStatus, weak_factory_.GetWeakPtr()));
     SetBackground(views::CreateSolidBackground(kBackground));
     GetViewAccessibility().SetRole(ax::mojom::Role::kPane);
     SetAccessibleName(u"Darkwolf Agent");
@@ -230,6 +234,16 @@ class NativeAgentPanel : public views::View {
     endpoint_label_ = config_->AddChildView(MakeLabel(u"Endpoint"));
     endpoint_ = config_->AddChildView(MakeField());
     endpoint_->SetAccessibleName(u"Provider endpoint");
+    local_preset_label_ = config_->AddChildView(MakeLabel(u"Local runtime preset"));
+    local_preset_ = config_->AddChildView(MakeCombo(Strings({
+        u"Custom endpoint",
+        u"Ollama (127.0.0.1:11434)",
+        u"LM Studio (127.0.0.1:1234)",
+        u"Foundry Local (127.0.0.1:5272)",
+    })));
+    local_preset_->SetCallback(base::BindRepeating(
+        &NativeAgentPanel::LocalPresetChanged, base::Unretained(this)));
+    local_preset_->SetTooltipTextAndAccessibleName(u"Local runtime preset");
     config_->AddChildView(MakeLabel(u"API key"));
     key_ = config_->AddChildView(MakeField());
     key_->SetTextInputType(ui::TEXT_INPUT_TYPE_PASSWORD);
@@ -262,12 +276,49 @@ class NativeAgentPanel : public views::View {
     prompt_->SetAccessibleName(u"Agent task");
     prompt_->SetPreferredSize(gfx::Size(280, 90));
     continue_ = config_->AddChildView(std::make_unique<views::Checkbox>(
-        u"Include the previous exchange"));
+        u"Include conversation history"));
     continue_->SetEnabledTextColors(kText);
     continue_->SetEnabled(false);
+    redact_pii_ = config_->AddChildView(std::make_unique<views::Checkbox>(
+        u"Redact detected PII/secrets before sending"));
+    redact_pii_->SetEnabledTextColors(kText);
+    redact_pii_->SetChecked(true);
     config_->AddChildView(MakeButton(
         base::BindRepeating(&NativeAgentPanel::Prepare, base::Unretained(this)),
         u"Prepare review", true));
+
+    // Native MCP pairing controls (Antigravity & local MCP clients).
+    auto* mcp_row = config_->AddChildView(std::make_unique<views::View>());
+    mcp_row->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+    mcp_pair_btn_ = mcp_row->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::ToggleMcpPairing,
+                            base::Unretained(this)),
+        u"Pair MCP (Antigravity)"));
+    mcp_descriptor_ = config_->AddChildView(MakeTextArea());
+    mcp_descriptor_->SetReadOnly(true);
+    mcp_descriptor_->SetAccessibleName(u"MCP pairing descriptor");
+    mcp_descriptor_->SetPreferredSize(gfx::Size(280, 62));
+    mcp_descriptor_->SetVisible(false);
+    mcp_proposal_box_ = config_->AddChildView(std::make_unique<views::View>());
+    mcp_proposal_box_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+    mcp_proposal_text_ = mcp_proposal_box_->AddChildView(MakeTextArea());
+    mcp_proposal_text_->SetReadOnly(true);
+    mcp_proposal_text_->SetAccessibleName(u"Incoming MCP proposal");
+    mcp_proposal_text_->SetPreferredSize(gfx::Size(280, 68));
+    auto* mcp_actions = mcp_proposal_box_->AddChildView(std::make_unique<views::View>());
+    mcp_actions->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
+    mcp_actions->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::AcceptMcpProposal,
+                            base::Unretained(this)),
+        u"Copy to draft", true));
+    mcp_actions->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::DeclineMcpProposal,
+                            base::Unretained(this)),
+        u"Decline"));
+    mcp_proposal_box_->SetVisible(false);
     status_ = root->AddChildView(MakeLabel());
     status_->SetMultiLine(true);
     status_->SetEnabledColor(kAccent);
@@ -298,7 +349,11 @@ class NativeAgentPanel : public views::View {
     link_ = root->AddChildView(MakeTextArea());
     link_->SetReadOnly(true);
     link_->SetAccessibleName(u"Proposed destination");
-    link_->SetPreferredSize(gfx::Size(280, 60));
+    link_->SetPreferredSize(gfx::Size(280, 52));
+    links_combo_ = root->AddChildView(MakeCombo());
+    links_combo_->SetTooltipTextAndAccessibleName(u"Proposed links");
+    links_combo_->SetCallback(base::BindRepeating(
+        &NativeAgentPanel::LinkSelectionChanged, base::Unretained(this)));
     open_link_ = root->AddChildView(MakeButton(
         base::BindRepeating(&NativeAgentPanel::OpenLink, base::Unretained(this)),
         u"Open reviewed link in new tab"));
@@ -309,6 +364,7 @@ class NativeAgentPanel : public views::View {
     cancel_->SetVisible(false);
     result_->SetVisible(false);
     link_->SetVisible(false);
+    links_combo_->SetVisible(false);
     open_link_->SetVisible(false);
     new_request_->SetVisible(false);
     ProviderChanged();
@@ -317,10 +373,11 @@ class NativeAgentPanel : public views::View {
 
   ~NativeAgentPanel() override {
     weak_factory_.InvalidateWeakPtrs();
-    timer_.Stop();
+    mcp_timer_.Stop();
+    pairing_.Stop();
     session_.Stop();
-    AgentCredentials::Clear(last_prompt_);
-    AgentCredentials::Clear(last_output_);
+    for (auto& turn : history_) AgentCredentials::Clear(turn.content);
+    history_.clear();
     AgentCredentials::Clear(pending_prompt_);
   }
 
@@ -331,6 +388,33 @@ class NativeAgentPanel : public views::View {
     }
     key_->SetText(u"");
   }
+
+  void SyncPins(const std::vector<content::WebContents*>& pinned) {
+    Refresh();
+    size_t first_idx = 0;
+    size_t second_idx = 0;
+    for (auto* contents : pinned) {
+      if (!contents) continue;
+      auto* frame = contents->GetPrimaryMainFrame();
+      for (size_t i = 0; i < documents_.size(); ++i) {
+        if (documents_[i].AsRenderFrameHostIfValid() == frame) {
+          if (first_idx == 0) {
+            first_idx = i + 1;
+          } else if (second_idx == 0 && i + 1 != first_idx) {
+            second_idx = i + 1;
+          }
+          break;
+        }
+      }
+    }
+    first_->SetSelectedIndex(first_idx);
+    second_->SetSelectedIndex(second_idx);
+    if (first_idx || second_idx) {
+      status_->SetText(u"Spatial pins synced to Agent context.");
+    }
+  }
+
+  void RefreshTabs() { Refresh(); }
 
  private:
   std::string Provider() const {
@@ -354,13 +438,39 @@ class NativeAgentPanel : public views::View {
     return Text(endpoint_);
   }
 
+  std::string CredentialEndpoint() const {
+    if (Provider() == "gemini") {
+      return std::string(kGeminiCredentialOrigin);
+    }
+    return Endpoint();
+  }
+
   void ProviderChanged() {
     const auto provider = Provider();
     const bool custom = provider == "openai-compatible";
     endpoint_label_->SetVisible(custom);
     endpoint_->SetVisible(custom);
+    local_preset_label_->SetVisible(custom);
+    local_preset_->SetVisible(custom);
     key_->SetText(u"");
     saved_->SetChecked(false);
+  }
+
+  void LocalPresetChanged() {
+    switch (local_preset_->GetSelectedIndex().value_or(0)) {
+      case 1:
+        endpoint_->SetText(u"http://127.0.0.1:11434/v1/chat/completions");
+        if (Text(model_).empty()) model_->SetText(u"llama3.2");
+        break;
+      case 2:
+        endpoint_->SetText(u"http://127.0.0.1:1234/v1/chat/completions");
+        break;
+      case 3:
+        endpoint_->SetText(u"http://127.0.0.1:5272/v1/chat/completions");
+        break;
+      default:
+        break;
+    }
   }
 
   void Refresh() {
@@ -397,20 +507,115 @@ class NativeAgentPanel : public views::View {
       status_->SetText(u"Enter a key and the provider endpoint first.");
       return;
     }
-    session_.SaveCredential(Provider(), Endpoint(), key,
+    session_.SaveCredential(Provider(), CredentialEndpoint(), key,
         base::BindOnce(&NativeAgentPanel::KeyChanged, weak_factory_.GetWeakPtr(), true));
     AgentCredentials::Clear(key);
     key_->SetText(u"");
   }
 
   void DeleteKey() {
-    session_.DeleteCredential(Provider(), Endpoint(),
+    session_.DeleteCredential(Provider(), CredentialEndpoint(),
         base::BindOnce(&NativeAgentPanel::KeyChanged, weak_factory_.GetWeakPtr(), false));
   }
 
   void KeyChanged(bool saved, bool ok) {
-    status_->SetText(ok ? (saved ? u"Key saved for this endpoint." : u"Saved key removed.")
+    status_->SetText(ok ? (saved ? u"Key saved for this provider." : u"Saved key removed.")
                         : u"Could not change the saved key. Check the endpoint and key.");
+  }
+
+  void ToggleMcpPairing() {
+    if (mcp_paired_) {
+      EndMcpPairing();
+      return;
+    }
+    auto a = first_->GetSelectedIndex().value_or(0);
+    auto b = second_->GetSelectedIndex().value_or(0);
+    std::vector<content::WeakDocumentPtr> selected;
+    if (a && a <= documents_.size()) selected.push_back(documents_[a - 1]);
+    if (b && b <= documents_.size() && b != a) selected.push_back(documents_[b - 1]);
+    std::string descriptor;
+    if (!pairing_.Start(std::move(selected), descriptor)) {
+      status_->SetText(u"Could not start MCP pairing. Ensure the window is active.");
+      return;
+    }
+    mcp_paired_ = true;
+    mcp_pair_btn_->SetText(u"End MCP pairing");
+    mcp_descriptor_->SetText(base::UTF8ToUTF16(descriptor));
+    mcp_descriptor_->SetVisible(true);
+    status_->SetText(u"MCP paired (5 min). Copy descriptor to DARKWOLF_MCP_PAIRING.");
+    mcp_timer_.Start(FROM_HERE, base::Milliseconds(400), this,
+                     &NativeAgentPanel::PollMcp);
+  }
+
+  void EndMcpPairing() {
+    mcp_timer_.Stop();
+    pairing_.Stop();
+    mcp_paired_ = false;
+    mcp_proposal_id_.clear();
+    mcp_proposal_prompt_.clear();
+    mcp_proposal_urls_.clear();
+    mcp_pair_btn_->SetText(u"Pair MCP (Antigravity)");
+    mcp_descriptor_->SetText(u"");
+    mcp_descriptor_->SetVisible(false);
+    mcp_proposal_box_->SetVisible(false);
+    status_->SetText(u"MCP pairing ended.");
+  }
+
+  void PollMcp() {
+    if (!mcp_paired_) return;
+    std::string id;
+    std::string prompt;
+    std::vector<GURL> urls;
+    if (!pairing_.GetProposal(id, prompt, &urls)) {
+      EndMcpPairing();
+      return;
+    }
+    if (id.empty() || id == mcp_proposal_id_) return;
+    mcp_proposal_id_ = std::move(id);
+    mcp_proposal_prompt_ = std::move(prompt);
+    mcp_proposal_urls_ = std::move(urls);
+    std::string display = "Proposed task:\n" + mcp_proposal_prompt_;
+    if (!mcp_proposal_urls_.empty()) {
+      display += "\n\nProposed URLs (will open on Accept):";
+      for (const auto& u : mcp_proposal_urls_) {
+        display += "\n- " + u.spec();
+      }
+    }
+    mcp_proposal_text_->SetText(base::UTF8ToUTF16(display));
+    mcp_proposal_box_->SetVisible(true);
+    status_->SetText(u"External MCP client proposed a task. Review locally.");
+  }
+
+  void AcceptMcpProposal() {
+    if (mcp_proposal_id_.empty()) return;
+    const auto id = std::exchange(mcp_proposal_id_, {});
+    const auto prompt = std::exchange(mcp_proposal_prompt_, {});
+    const auto urls = std::exchange(mcp_proposal_urls_, {});
+    pairing_.Resolve(id, true);
+    prompt_->SetText(base::UTF8ToUTF16(prompt));
+    mcp_proposal_box_->SetVisible(false);
+    if (!urls.empty() && window_ && window_->IsActive()) {
+      auto* strip = window_->GetTabStripModel();
+      auto* contents = strip ? strip->GetActiveWebContents() : nullptr;
+      if (contents) {
+        for (const auto& url : urls) {
+          auto params = content::OpenURLParams::CreateBrowserInitiated(
+              url, WindowOpenDisposition::kNewBackgroundTab, ui::PAGE_TRANSITION_LINK);
+          contents->OpenURL(params, {});
+        }
+      }
+    }
+    status_->SetText(u"MCP proposal copied to draft. Prepare review to send.");
+  }
+
+  void DeclineMcpProposal() {
+    if (mcp_proposal_id_.empty()) return;
+    const auto id = std::exchange(mcp_proposal_id_, {});
+    mcp_proposal_prompt_.clear();
+    mcp_proposal_urls_.clear();
+    pairing_.Resolve(id, false);
+    mcp_proposal_box_->SetVisible(false);
+    status_->SetText(u"MCP proposal declined.");
   }
 
   void Prepare() {
@@ -425,33 +630,25 @@ class NativeAgentPanel : public views::View {
     if (b) selected.push_back(documents_[b - 1]);
     auto key = base::UTF16ToUTF8(key_->GetText());
     auto prompt = base::UTF16ToUTF8(prompt_->GetText());
+    std::vector<ConversationTurn> history;
     if (continue_->GetChecked()) {
-      auto combined = "Previous user: " + last_prompt_ + "\nPrevious assistant: " +
-                      last_output_ + "\nUser: " + prompt;
-      if (combined.size() > 8000) {
-        status_->SetText(u"The previous exchange is too long to include. Start a new request.");
-        AgentCredentials::Clear(key);
-        AgentCredentials::Clear(prompt);
-        AgentCredentials::Clear(combined);
-        return;
-      }
-      pending_prompt_ = prompt;
-      AgentCredentials::Clear(prompt);
-      prompt = std::move(combined);
-    } else {
-      pending_prompt_ = prompt;
+      history = history_;
     }
+    pending_prompt_ = prompt;
     config_->SetEnabled(false);
     config_->SetVisible(false);
     cancel_->SetVisible(true);
     result_->SetText(u"");
     result_->SetVisible(false);
+    links_.clear();
     link_url_ = GURL();
     link_->SetVisible(false);
+    links_combo_->SetVisible(false);
     open_link_->SetVisible(false);
     status_->SetText(u"Preparing the request for review…");
-    session_.Prepare(std::move(selected), Provider(), Endpoint(), Text(model_), key,
-        saved_->GetChecked(), prompt,
+    session_.PrepareWithHistory(
+        std::move(selected), Provider(), Endpoint(), Text(model_), key,
+        saved_->GetChecked(), prompt, std::move(history), redact_pii_->GetChecked(),
         base::BindOnce(&NativeAgentPanel::Prepared, weak_factory_.GetWeakPtr()));
     AgentCredentials::Clear(key);
     AgentCredentials::Clear(prompt);
@@ -468,8 +665,15 @@ class NativeAgentPanel : public views::View {
     destination_->SetText(u"Destination\n" + base::UTF8ToUTF16(Endpoint()));
     outbound_->SetText(base::UTF8ToUTF16(body));
     review_->SetVisible(true);
-    status_->SetText(u"Review the exact request below before sending.");
-    StartPolling();
+    const size_t pii_count = AgentSession::CountPii(body);
+    if (pii_count > 0) {
+      status_->SetText(u"Warning: " + base::NumberToString16(pii_count) +
+                       u" potential PII/secret item(s) detected in request. Review carefully.");
+    } else if (redact_pii_->GetChecked()) {
+      status_->SetText(u"PII scan clean. Review the exact request below before sending.");
+    } else {
+      status_->SetText(u"Review the exact request below before sending.");
+    }
   }
 
   void Approve() {
@@ -477,8 +681,9 @@ class NativeAgentPanel : public views::View {
     auto id = std::exchange(review_id_, {});
     review_->SetVisible(false);
     outbound_->SetText(u"");
-    timer_.Stop();
-    status_->SetText(u"Sending the approved request…");
+    result_->SetText(u"");
+    result_->SetVisible(true);
+    status_->SetText(u"Streaming response…");
     session_.Approve(id, base::BindOnce(&NativeAgentPanel::Approved,
                                          weak_factory_.GetWeakPtr()));
   }
@@ -486,53 +691,80 @@ class NativeAgentPanel : public views::View {
   void Approved(bool ok, const std::string& error) {
     if (!ok) {
       Finish(error.empty() ? u"The request was denied." : base::UTF8ToUTF16(error));
+    }
+  }
+
+  void OnSessionStatus(const mojom::AgentStatus& status) {
+    if (status.state == "running") {
+      result_->SetVisible(true);
+      result_->SetText(base::UTF8ToUTF16(status.output));
       return;
     }
-    StartPolling();
-  }
-
-  void StartPolling() {
-    timer_.Start(FROM_HERE, base::Milliseconds(500), this, &NativeAgentPanel::Poll);
-  }
-
-  void Poll() {
-    auto status = session_.GetStatus();
-    if (status->state == "review" || status->state == "running" ||
-        status->state == "preparing") return;
-    if (status->state == "completed") {
-      AgentCredentials::Clear(last_prompt_);
-      AgentCredentials::Clear(last_output_);
-      last_prompt_ = std::move(pending_prompt_);
-      last_output_ = status->output;
+    if (status.state == "completed") {
+      if (history_.size() >= 12) {
+        history_.erase(history_.begin(), history_.begin() + 2);
+      }
+      history_.push_back(ConversationTurn{"user", std::move(pending_prompt_)});
+      history_.push_back(ConversationTurn{"assistant", status.output});
       continue_->SetEnabled(true);
-      continue_->SetChecked(false);
-      result_->SetText(base::UTF8ToUTF16(status->output));
+      continue_->SetChecked(true);
+      result_->SetText(base::UTF8ToUTF16(status.output));
       result_->SetVisible(true);
-      OfferLink(status->output);
+      OfferLinks(status.output);
       Finish(u"Request completed.", false);
       new_request_->SetVisible(true);
-    } else {
-      Finish(status->error.empty() ? u"The request stopped." : base::UTF8ToUTF16(status->error));
+    } else if (status.state == "failed" || status.state == "stale") {
+      Finish(status.error.empty() ? u"The request stopped." : base::UTF8ToUTF16(status.error));
     }
   }
 
-  // Display a provider-suggested URL for a separate user action. The model
-  // cannot navigate the browser by placing a link in its response.
-  void OfferLink(const std::string& output) {
-    size_t start = output.find("https://");
-    const size_t http = output.find("http://");
-    if (http != std::string::npos && (start == std::string::npos || http < start)) start = http;
-    if (start == std::string::npos) return;
-    size_t end = output.find_first_of(" \t\r\n<>\"'`)", start);
-    if (end == std::string::npos) end = output.size();
-    if (end - start > 2048) return;
-    GURL candidate(output.substr(start, end - start));
-    if (!candidate.is_valid() || !candidate.SchemeIsHTTPOrHTTPS() ||
-        candidate.has_username() || candidate.has_password()) return;
-    link_url_ = candidate;
-    link_->SetText(u"Proposed destination\n" + base::UTF8ToUTF16(candidate.spec()));
+  // Extract all valid HTTP/HTTPS URLs from the provider output so the user can
+  // review and deliberately open any of them. The model cannot navigate directly.
+  void OfferLinks(const std::string& output) {
+    links_.clear();
+    std::vector<std::u16string> labels;
+    size_t pos = 0;
+    while (pos < output.size() && links_.size() < 12) {
+      size_t start = output.find("https://", pos);
+      const size_t http = output.find("http://", pos);
+      if (http != std::string::npos && (start == std::string::npos || http < start)) {
+        start = http;
+      }
+      if (start == std::string::npos) break;
+      size_t end = output.find_first_of(" \t\r\n<>\"'`)]}", start);
+      if (end == std::string::npos) end = output.size();
+      pos = end;
+      while (end > start && (output[end - 1] == '.' || output[end - 1] == ',' ||
+                             output[end - 1] == ';')) {
+        --end;
+      }
+      if (end - start > 2048) continue;
+      GURL candidate(output.substr(start, end - start));
+      if (!candidate.is_valid() || !candidate.SchemeIsHTTPOrHTTPS() ||
+          candidate.has_username() || candidate.has_password()) {
+        continue;
+      }
+      if (std::find(links_.begin(), links_.end(), candidate) == links_.end()) {
+        links_.push_back(candidate);
+        labels.push_back(base::UTF8ToUTF16(candidate.spec()));
+      }
+    }
+    if (links_.empty()) return;
+    link_url_ = links_.front();
+    link_->SetText(u"Proposed destination\n" + labels.front());
     link_->SetVisible(true);
+    links_combo_->SetOwnedModel(Strings(std::move(labels)));
+    links_combo_->SetSelectedIndex(0);
+    links_combo_->SetVisible(links_.size() > 1);
     open_link_->SetVisible(true);
+  }
+
+  void LinkSelectionChanged() {
+    const auto idx = links_combo_->GetSelectedIndex().value_or(0);
+    if (idx < links_.size()) {
+      link_url_ = links_[idx];
+      link_->SetText(u"Proposed destination\n" + base::UTF8ToUTF16(link_url_.spec()));
+    }
   }
 
   void OpenLink() {
@@ -554,14 +786,15 @@ class NativeAgentPanel : public views::View {
     result_->SetVisible(false);
     link_->SetText(u"");
     link_->SetVisible(false);
+    links_combo_->SetVisible(false);
     open_link_->SetVisible(false);
     new_request_->SetVisible(false);
+    links_.clear();
     link_url_ = GURL();
     status_->SetText(u"Enter a task or ask a follow-up question.");
   }
 
   void Finish(std::u16string message, bool show_config = true) {
-    timer_.Stop();
     review_id_.clear();
     AgentCredentials::Clear(pending_prompt_);
     outbound_->SetText(u"");
@@ -580,10 +813,13 @@ class NativeAgentPanel : public views::View {
 
   base::WeakPtr<BrowserWindowInterface> window_;
   AgentSession session_;
+  AgentPairing pairing_;
   std::vector<content::WeakDocumentPtr> documents_;
   raw_ptr<views::View> config_ = nullptr;
   raw_ptr<views::View> review_ = nullptr;
   raw_ptr<views::Combobox> provider_ = nullptr;
+  raw_ptr<views::Combobox> local_preset_ = nullptr;
+  raw_ptr<views::Label> local_preset_label_ = nullptr;
   raw_ptr<views::Combobox> first_ = nullptr;
   raw_ptr<views::Combobox> second_ = nullptr;
   raw_ptr<views::Textfield> model_ = nullptr;
@@ -591,20 +827,32 @@ class NativeAgentPanel : public views::View {
   raw_ptr<views::Textfield> key_ = nullptr;
   raw_ptr<views::Checkbox> saved_ = nullptr;
   raw_ptr<views::Checkbox> continue_ = nullptr;
+  raw_ptr<views::Checkbox> redact_pii_ = nullptr;
   raw_ptr<views::Label> endpoint_label_ = nullptr;
   raw_ptr<views::Textarea> prompt_ = nullptr;
+  raw_ptr<views::MdTextButton> mcp_pair_btn_ = nullptr;
+  raw_ptr<views::Textarea> mcp_descriptor_ = nullptr;
+  raw_ptr<views::View> mcp_proposal_box_ = nullptr;
+  raw_ptr<views::Textarea> mcp_proposal_text_ = nullptr;
   raw_ptr<views::Textarea> outbound_ = nullptr;
   raw_ptr<views::Textarea> result_ = nullptr;
   raw_ptr<views::Label> status_ = nullptr;
   raw_ptr<views::Textarea> destination_ = nullptr;
   raw_ptr<views::Textarea> link_ = nullptr;
+  raw_ptr<views::Combobox> links_combo_ = nullptr;
   raw_ptr<views::MdTextButton> open_link_ = nullptr;
   raw_ptr<views::MdTextButton> new_request_ = nullptr;
   raw_ptr<views::MdTextButton> cancel_ = nullptr;
   std::string review_id_;
-  std::string last_prompt_, last_output_, pending_prompt_;
+  std::vector<ConversationTurn> history_;
+  std::string pending_prompt_;
+  std::vector<GURL> links_;
   GURL link_url_;
-  base::RepeatingTimer timer_;
+  bool mcp_paired_ = false;
+  std::string mcp_proposal_id_;
+  std::string mcp_proposal_prompt_;
+  std::vector<GURL> mcp_proposal_urls_;
+  base::RepeatingTimer mcp_timer_;
   base::WeakPtrFactory<NativeAgentPanel> weak_factory_{this};
 };
 
@@ -618,6 +866,19 @@ std::unique_ptr<views::View> CreateNativeAgentPanel(BrowserWindowInterface* wind
 void SuspendNativeAgentPanel(views::View* panel) {
   if (panel) {
     static_cast<NativeAgentPanel*>(panel)->Suspend();
+  }
+}
+
+void SyncNativeAgentPanelPins(views::View* panel,
+                              const std::vector<content::WebContents*>& pinned) {
+  if (panel) {
+    static_cast<NativeAgentPanel*>(panel)->SyncPins(pinned);
+  }
+}
+
+void RefreshNativeAgentPanelTabs(views::View* panel) {
+  if (panel) {
+    static_cast<NativeAgentPanel*>(panel)->RefreshTabs();
   }
 }
 

@@ -26,10 +26,31 @@ pub struct Capabilities {
     pub tool_calls: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+}
+
 /// A codec instance belongs to a single request and must not be reused.
 pub trait Provider {
     fn capabilities(&self) -> Capabilities;
     fn encode_request(&self, model: &str, prompt: &str) -> Result<Value, Error>;
+    fn encode_messages(
+        &self,
+        model: &str,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> Result<Value, Error> {
+        let _ = (model, system, messages);
+        Err(Error::Unsupported)
+    }
     /// Decode one complete SSE frame; framing and UTF-8 validation belong to the caller.
     fn event(&mut self, frame: &str) -> Result<Option<Event>, Error>;
     /// Some protocols signal completion with a final frame followed by EOF.

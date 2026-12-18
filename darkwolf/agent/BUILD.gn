@@ -11,6 +11,7 @@ rust_static_library("bridge") {
     "src/codec.rs",
     "src/coordinator.rs",
     "src/lib.rs",
+    "src/pii.rs",
   ]
   features = [ "cxx-bridge" ]
   cxx_bindings = [ "src/bridge.rs" ]

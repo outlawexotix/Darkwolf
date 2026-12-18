@@ -1,5 +1,5 @@
 //! Gemini Developer API text streaming. Model selection is carried in the URL.
-use crate::{frame, Capabilities, Error, Event, Provider, State};
+use crate::{frame, Capabilities, Error, Event, Message, Provider, Role, State};
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -31,6 +31,34 @@ impl Provider for Gemini {
             return Err(Error::Malformed);
         }
         Ok(json!({"contents":[{"role":"user","parts":[{"text":prompt}]}]}))
+    }
+
+    fn encode_messages(
+        &self,
+        model: &str,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> Result<Value, Error> {
+        self.state.check()?;
+        if !valid_model(model) || messages.is_empty() {
+            return Err(Error::Malformed);
+        }
+        let mut contents = Vec::with_capacity(messages.len());
+        for msg in messages {
+            if msg.content.is_empty() {
+                return Err(Error::Malformed);
+            }
+            let role = match msg.role {
+                Role::User => "user",
+                Role::Assistant => "model",
+            };
+            contents.push(json!({"role": role, "parts": [{"text": msg.content}]}));
+        }
+        let mut body = json!({"contents": contents});
+        if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+            body["systemInstruction"] = json!({"parts": [{"text": sys}]});
+        }
+        Ok(body)
     }
 
     fn event(&mut self, input: &str) -> Result<Option<Event>, Error> {

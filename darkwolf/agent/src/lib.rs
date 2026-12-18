@@ -9,9 +9,13 @@
 mod bridge;
 mod codec;
 mod coordinator;
+mod pii;
 
-pub use codec::{decode_response, encode_request};
+pub use codec::{
+    decode_response, encode_conversation, encode_request, new_stream_decoder, StreamDecoder,
+};
 pub use coordinator::{new_coordinator, AgentCoordinator};
+pub use pii::{count_pii, redact_pii, scan_and_redact};
 
 use std::collections::HashSet;
 

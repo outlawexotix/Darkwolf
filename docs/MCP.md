@@ -1,10 +1,15 @@
 # Local MCP helper
 
 Darkwolf includes a local MCP stdio helper at `plugins/mcp/darkwolf-mcp.exe`.
-For pairing, open `chrome://darkwolf/` in the browser. The native agent panel
-handles direct provider requests and does not yet expose MCP pairing.
-It offers one tool, `propose_comparison`. It cannot list tabs, read page text,
-approve a request or send data to a provider.
+Pairing is available directly inside the native **Darkwolf Agent** panel
+(**Pair MCP (Antigravity)**) as well as in the legacy `chrome://darkwolf/`
+workspace. It offers two strictly human-reviewed proposal tools:
+`propose_comparison` and `propose_research_session`. It cannot list tabs, read
+page text, approve a request or send data to a provider.
+
+See [antigravity_sdk_client.py](../darkwolf/mcp-bridge/examples/antigravity_sdk_client.py)
+for an example connecting a Google Antigravity Python SDK agent with a
+deny-by-default safety policy.
 
 1. Open **WOLF-AI Companion**, select two tabs, and choose **Pair external agent**.
 2. Select the private pairing details and copy them into your local MCP client's

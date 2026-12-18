@@ -6,10 +6,13 @@
 #include <vector>
 
 #include "content/public/browser/weak_document_ptr.h"
+#include "url/gurl.h"
 
 namespace content {
 class WebUI;
 }
+
+class BrowserWindowInterface;
 
 namespace darkwolf {
 
@@ -18,11 +21,13 @@ namespace darkwolf {
 class AgentPairing {
  public:
   explicit AgentPairing(content::WebUI& web_ui);
+  explicit AgentPairing(BrowserWindowInterface& window);
   ~AgentPairing();
 
   bool Start(std::vector<content::WeakDocumentPtr> documents,
              std::string& descriptor);
-  bool GetProposal(std::string& id, std::string& prompt);
+  bool GetProposal(std::string& id, std::string& prompt,
+                   std::vector<GURL>* urls = nullptr);
   bool Resolve(const std::string& id, bool accepted);
   void Stop();
 

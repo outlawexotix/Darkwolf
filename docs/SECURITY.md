@@ -14,19 +14,28 @@ the workspace. Native messaging requires an explicitly registered host and
 extension permission. The example host exposes only a status probe.
 
 The native Darkwolf Agent and legacy WOLF-AI companion read bounded static
-text from up to two selected tabs.
-It shows the provider destination and exact request body for approval before
-sending. Text fields and editable content are excluded, although page text can
-still contain private information. Review it carefully. The browser cancels
- the operation when selected documents change or the browser window becomes
-inactive. The legacy companion also requires its workspace tab to stay active.
-Leaving the native shell cancels an in-progress request.
-An explicitly paired local MCP client can only propose a task for the selected
-tabs. Pairing may remain active while another application has focus. The client
-cannot read page text, approve requests or send data.
-The provider credential is held for the request. You can explicitly save an
-endpoint-scoped key in Windows Credential Manager or remove it from the agent
-panel. Saved keys are never returned to the WebUI or stored in the profile.
+text from up to two selected tabs. Extracted page text is isolated inside
+`<untrusted_web_page>` delimiters with a provider-level system instruction so
+third-party page content is treated strictly as untrusted data. Optional
+pre-send PII/secret redaction (enabled by default in the native panel) scans
+and redacts emails, JWTs, API keys, SSNs, and formatted phone numbers before
+review. It shows the provider destination and exact request body for approval
+before sending, and streams responses fail-closed (discarding incomplete or
+malformed streams). Text fields and editable content are excluded, although
+page text can still contain private information. Review it carefully. The
+browser cancels the operation when selected documents change or the browser
+window becomes inactive. The legacy companion also requires its workspace tab
+to stay active. Leaving the native shell cancels an in-progress request.
+An explicitly paired local MCP client (paired either in the native Agent panel
+or legacy WebUI) can only propose a comparison or research session for local
+review. Pairing may remain active while another application has focus. The
+client cannot read page text, approve requests, open URLs without approval, or
+send data.
+The provider credential is held for the request. You can explicitly save a
+provider/endpoint-scoped key in Windows Credential Manager (Gemini keys are
+scoped to `https://generativelanguage.googleapis.com`) or remove it from the
+agent panel. Saved keys are never returned to the WebUI or stored in the
+profile.
 Requests omit browser cookies and reject redirects. OpenAI-compatible endpoints
 require HTTPS, with HTTP permitted only on literal loopback addresses.
 

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) const MAX_FRAME: usize = 8192;
 const MAX_PROMPT: usize = 4000;
+const MAX_URLS: usize = 5;
+const MAX_URL_LEN: usize = 2048;
 const MAX_REQUESTS: usize = 64;
 const REVIEW_WAIT: Duration = Duration::from_secs(60);
 
@@ -20,17 +22,21 @@ struct Packet {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Proposal {
     ProposeComparison { prompt: String },
+    ProposeResearchSession { prompt: String, urls: Vec<String> },
 }
 
 #[derive(Serialize)]
 struct Incoming<'a> {
     id: &'a str,
     prompt: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    urls: &'a Vec<String>,
 }
 
 struct Pending {
     id: String,
     prompt: String,
+    urls: Vec<String>,
     deadline: Instant,
     delivered: bool,
     response: Option<bool>,
@@ -86,6 +92,19 @@ pub(crate) fn valid_prompt(prompt: &str) -> bool {
             .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
+pub(crate) fn valid_urls(urls: &[String]) -> bool {
+    if urls.is_empty() || urls.len() > MAX_URLS {
+        return false;
+    }
+    urls.iter().all(|u| {
+        u.len() <= MAX_URL_LEN
+            && (u.starts_with("https://") || u.starts_with("http://"))
+            && u.is_ascii()
+            && !u.bytes().any(|b| b <= 32 || b == 127 || b == b'\\')
+            && !u.split('/').nth(2).is_some_and(|auth| auth.contains('@'))
+    })
+}
+
 impl Shared {
     /// Authenticate and consume the nonce before exposing a proposal to the UI.
     pub(crate) fn begin(&self, token: &str, bytes: &[u8]) -> bool {
@@ -95,7 +114,15 @@ impl Shared {
         let Ok(packet) = serde_json::from_slice::<Packet>(bytes) else {
             return false;
         };
-        let Proposal::ProposeComparison { prompt } = packet.request;
+        let (prompt, urls) = match packet.request {
+            Proposal::ProposeComparison { prompt } => (prompt, Vec::new()),
+            Proposal::ProposeResearchSession { prompt, urls } => {
+                if !valid_urls(&urls) {
+                    return false;
+                }
+                (prompt, urls)
+            }
+        };
         if !same_token(token, &packet.token) || !valid_hex(&packet.id, 32) || !valid_prompt(&prompt)
         {
             return false;
@@ -111,6 +138,7 @@ impl Shared {
         state.pending = Some(Pending {
             id: packet.id,
             prompt,
+            urls,
             deadline: Instant::now() + REVIEW_WAIT,
             delivered: false,
             response: None,
@@ -133,6 +161,7 @@ impl Shared {
         serde_json::to_string(&Incoming {
             id: &pending.id,
             prompt: &pending.prompt,
+            urls: &pending.urls,
         })
         .unwrap_or_default()
     }

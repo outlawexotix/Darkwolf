@@ -10,6 +10,8 @@ namespace darkwolf {
 inline constexpr std::string_view kGeminiPrefix =
     "https://generativelanguage.googleapis.com/v1beta/models/";
 inline constexpr std::string_view kGeminiSuffix = ":streamGenerateContent?alt=sse";
+inline constexpr std::string_view kGeminiCredentialOrigin =
+    "https://generativelanguage.googleapis.com";
 
 inline bool IsGeminiModel(std::string_view model) {
   auto alphanumeric = [](unsigned char c) {

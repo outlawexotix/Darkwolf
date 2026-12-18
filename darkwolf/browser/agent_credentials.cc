@@ -20,7 +20,9 @@ bool ValidScope(std::string_view provider, std::string_view endpoint) {
   if (endpoint.empty() || endpoint.size() > 2048) {
     return false;
   }
-  if (provider == "gemini") return IsGeminiEndpoint(endpoint);
+  if (provider == "gemini") {
+    return endpoint == kGeminiCredentialOrigin || IsGeminiEndpoint(endpoint);
+  }
   const GURL url(endpoint);
   if (!url.is_valid() || url.spec() != endpoint || url.has_username() ||
       url.has_password() || url.has_query() || url.has_ref()) {
@@ -45,15 +47,18 @@ bool ValidKey(std::string_view key) {
          });
 }
 
-// Hash the entire canonical endpoint, including port and path. Neither
-// credential metadata nor the target name contains the endpoint or key.
+// Hash the entire canonical endpoint, including port and path. Gemini keys
+// are scoped to the Gemini API origin so switching models reuses the same key.
+// Neither credential metadata nor the target name contains the endpoint or key.
 std::wstring Target(std::string_view provider, std::string_view endpoint) {
   if (!ValidScope(provider, endpoint)) {
     return {};
   }
+  const std::string_view canonical =
+      provider == "gemini" ? kGeminiCredentialOrigin : endpoint;
   std::string scope(provider);
   scope.push_back('\0');
-  scope.append(endpoint);
+  scope.append(canonical);
   std::array<uint8_t, 32> digest;
   if (!BCRYPT_SUCCESS(BCryptHash(
           BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,

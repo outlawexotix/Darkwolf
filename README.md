@@ -8,10 +8,13 @@ Darkwolf is an independent Windows desktop browser built on Chromium. Its
 native spatial shell places live web tabs on an interactive orbit, with
 Chromium navigation, extension management and a Rust-backed AI companion.
 
-The 0.1.1 preview introduces the native spatial shell. The 0.1.0 installer
-contains the earlier Chromium interface. The companion supports OpenAI,
-Anthropic, Google Gemini and OpenAI-compatible endpoints. Google Antigravity
-can propose tasks through the local MCP bridge. See
+The **0.2.0** preview upgrades the native spatial shell and Darkwolf Agent with
+live SSE streaming, flicker-free in-place orbit switching, spatial context
+tethering (**Pin to Agent**), a 50/50 **Comparison Stage**, **Named Orbits**
+backed by Chromium Tab Groups, pre-send PII/secret redaction, provider-scoped
+Gemini keys, local runtime presets (Ollama, LM Studio, Foundry Local), and
+native MCP pairing for Google Antigravity and the Google Antigravity Python SDK.
+See [Release Notes 0.2.0](docs/RELEASE_NOTES_0.2.0.md) and
 [MCP setup](docs/MCP.md#google-antigravity).
 
 ## Install
@@ -34,22 +37,26 @@ before running it.
 ## Explore
 
 - Enter an address in the native bar or press Ctrl+L.
-- Drag a panel header and release to toss the orbit. Use the orbit buttons to
-  step through panels and select a panel to bring it forward.
+- Drag a panel header and release to toss the orbit, scroll with the mouse
+  wheel/trackpad, or press `Alt+Left` / `Alt+Right` to step through panels.
+- Click **◎ Agent** on any panel header to pin up to two pages directly into
+  **Darkwolf Agent** (with glowing spatial context tethers), or click **Compare**
+  in the bottom bar to flatten two panels side-by-side in **Comparison Stage**.
+- Click **Orbit: All** in the bottom bar to filter the 3D orbit by Chromium Tab
+  Groups, or click **Agent** in the top bar to collapse/expand the sidebar.
 - Use **Menu** for bookmarks, history, downloads, extensions and settings.
   **Show standard browser controls** restores Chromium's regular controls,
   including its extension toolbar.
-- In **Darkwolf Agent**, select a provider and model, enter a prompt and optionally
-  select web tabs. Google Gemini uses a Gemini Developer API key and model ID.
-  Review the exact request and destination before sending.
-  Provider usage may incur charges. Use **Cancel** to stop an active request.
-  The agent can review page content and open approved links. Autonomous page
-  clicking and typing are still in development.
-- Save an endpoint-scoped key to Windows Credential Manager only if you
-  choose. The installer also includes an opt-in native messaging example.
-- Open the legacy workspace at `chrome://darkwolf/` to pair a local MCP client
-  for comparison proposals. Local review and approval remain required.
-  See [MCP setup](docs/MCP.md).
+- In **Darkwolf Agent**, select OpenAI, Google Gemini, Anthropic, or an
+  OpenAI-compatible endpoint (including one-click local presets for Ollama,
+  LM Studio, and Foundry Local). Review the exact request, PII scan status, and
+  destination before sending; responses stream live.
+- Save a provider-scoped key (including model-independent Gemini keys) to
+  Windows Credential Manager only if you choose.
+- Click **Pair MCP (Antigravity)** directly inside the native **Darkwolf Agent**
+  panel to pair Google Antigravity or a Python Antigravity SDK client for
+  `propose_comparison` and `propose_research_session` proposals. Local review
+  and approval remain required. See [MCP setup](docs/MCP.md).
 
 See [workspace controls](darkwolf/browser/README.md) and
 [installation and troubleshooting](docs/INSTALLATION.md).

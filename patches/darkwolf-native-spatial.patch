@@ -66,7 +66,7 @@ index 0dabb77645..629f19907c 100644
  
    // The fullscreen transition clears out focus, but there are some cases (for
    // example, new window in Mac fullscreen with toolbar showing) where we need
-@@ -1714,6 +1748,112 @@ void BrowserView::Show() {
+@@ -1714,6 +1748,118 @@ void BrowserView::Show() {
  #endif  // !BUILDFLAG(IS_CHROMEOS)
  }
  
@@ -149,9 +149,15 @@ index 0dabb77645..629f19907c 100644
 +  if (!contents || !darkwolf_spatial_) return;
 +  auto* strip = browser_->GetTabStripModel();
 +  const int index = strip->GetIndexOfWebContents(contents.get());
-+  ExitDarkwolfSpatialMode(true);
-+  if (index >= 0) strip->ActivateTabAt(index);
-+  ScheduleDarkwolfSpatialMode();
++  if (index >= 0) {
++    // Switch active tab in-place without tearing down the spatial shell.
++    darkwolf_spatial_switching_ = true;
++    strip->ActivateTabAt(index);
++    darkwolf_spatial_switching_ = false;
++    if (darkwolf_spatial_) {
++      darkwolf_spatial_->RefreshActiveTab();
++    }
++  }
 +}
 +
 +void BrowserView::NavigateDarkwolf(const std::u16string& text) {
@@ -179,12 +185,14 @@ index 0dabb77645..629f19907c 100644
  void BrowserView::ShowInactive() {
    if (!browser_widget_->IsVisible()) {
      browser_widget_->ShowInactive();
-@@ -2025,6 +2165,9 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+@@ -2025,6 +2171,11 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
                                       int reason) {
    CHECK(new_contents, base::NotFatalUntil::M162);
    TRACE_EVENT0("ui", "BrowserView::OnActiveTabChanged");
 +#if BUILDFLAG(IS_WIN)
-+  ExitDarkwolfSpatialMode(false);
++  if (!darkwolf_spatial_switching_) {
++    ExitDarkwolfSpatialMode(false);
++  }
 +#endif
    views::WebView* active_contents_view = GetActiveContentsWebView();
    bool tab_change_in_split_view =
@@ -367,7 +375,7 @@ index 39f1b1c431..d8e01361fe 100644
    gfx::Rect GetRestoredBounds() const override;
    ui::mojom::WindowShowState GetRestoredState() const override;
    gfx::Rect GetBounds() const override;
-@@ -842,6 +853,18 @@ class BrowserView : public BrowserWindow,
+@@ -842,6 +853,19 @@ class BrowserView : public BrowserWindow,
    void DeleteBrowserWindow() final;
  
   private:
@@ -382,6 +390,7 @@ index 39f1b1c431..d8e01361fe 100644
 +  raw_ptr<darkwolf::SpatialWorkspaceView> darkwolf_spatial_ = nullptr;
 +  bool darkwolf_spatial_requested_ = false;
 +  bool darkwolf_spatial_initialized_ = false;
++  bool darkwolf_spatial_switching_ = false;
 +#endif
    // Do not friend BrowserViewLayout. Use the BrowserViewLayoutDelegate
    // interface to keep these two classes decoupled and testable.

@@ -28,10 +28,10 @@ struct Packet<'a> {
 }
 
 #[derive(Serialize)]
-struct Request<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    prompt: &'a str,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Request<'a> {
+    ProposeComparison { prompt: &'a str },
+    ProposeResearchSession { prompt: &'a str, urls: &'a [String] },
 }
 
 #[derive(Deserialize)]
@@ -40,9 +40,8 @@ struct Reply {
     status: String,
 }
 
-/// The helper receives only a queue acknowledgement, never page data or results.
-pub fn propose_comparison(pairing: &str, prompt: &str) -> bool {
-    if pairing.len() > 1024 || !gate::valid_prompt(prompt) {
+fn send_request(pairing: &str, request: Request<'_>) -> bool {
+    if pairing.len() > 1024 {
         return false;
     }
     let Ok(pairing) = serde_json::from_str::<Pairing>(pairing) else {
@@ -63,10 +62,7 @@ pub fn propose_comparison(pairing: &str, prompt: &str) -> bool {
         let packet = Packet {
             token: &pairing.token,
             id: &id,
-            request: Request {
-                kind: "propose_comparison",
-                prompt,
-            },
+            request,
         };
         let Ok(bytes) = serde_json::to_vec(&packet) else {
             return false;
@@ -78,6 +74,23 @@ pub fn propose_comparison(pairing: &str, prompt: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
+        let _ = request;
         false
     }
+}
+
+/// The helper receives only a queue acknowledgement, never page data or results.
+pub fn propose_comparison(pairing: &str, prompt: &str) -> bool {
+    if !gate::valid_prompt(prompt) {
+        return false;
+    }
+    send_request(pairing, Request::ProposeComparison { prompt })
+}
+
+/// Propose a research session with up to 5 HTTP(S) URLs and a prompt for local review.
+pub fn propose_research_session(pairing: &str, prompt: &str, urls: &[String]) -> bool {
+    if !gate::valid_prompt(prompt) || !gate::valid_urls(urls) {
+        return false;
+    }
+    send_request(pairing, Request::ProposeResearchSession { prompt, urls })
 }

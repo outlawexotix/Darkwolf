@@ -8,17 +8,25 @@ interacting with the page.
 ## Controls
 
 - Enter a URL or search in the address bar. Ctrl+L focuses it.
-- Drag a panel header horizontally and release to toss the orbit. The orbit
-  slows over time. The orbit buttons step through the panels.
-- Use **Menu** for bookmarks, history, downloads, extensions and settings.
-  **Show standard browser controls** restores the regular Chromium toolbar,
-  tab strip and extension actions.
-- The native **Darkwolf Agent** panel accepts a task with optional page
-  context. Choose OpenAI, Gemini, Anthropic or an OpenAI-compatible endpoint.
-  Prepare and review the exact outgoing request before sending. Cancel stops
-  a request. A proposed HTTP or HTTPS link opens only after separate approval.
-- Keys can be saved to Windows Credential Manager for the selected endpoint.
-  Removing a saved key does not revoke it at the provider.
+- Drag a panel header horizontally and release to toss the orbit, scroll with
+  the mouse wheel/trackpad, or press `Alt+Left` / `Alt+Right`. The orbit buttons
+  step through panels smoothly in-place without flickering.
+- Click **◎ Agent** on a card header to pin up to two pages as Agent context
+  (drawing glowing tether lines to the Agent panel), or click **×** to close a
+  tab directly from the orbit.
+- Click **Compare** in the bottom orbit bar to flatten two pinned or adjacent
+  panels 50/50 side-by-side in **Comparison Stage**. Click **Orbit: All** to
+  cycle through Chromium Tab Group orbits.
+- Click **Agent** in the top bar to collapse or expand the sidebar. Use **Menu**
+  for bookmarks, history, downloads, extensions and settings. **Show standard
+  browser controls** restores the regular Chromium toolbar, tab strip and
+  extension actions.
+- The native **Darkwolf Agent** panel streams responses live from OpenAI,
+  Gemini, Anthropic or an OpenAI-compatible endpoint (with local presets for
+  Ollama, LM Studio and Foundry Local). It supports structured multi-turn
+  history, pre-send PII/secret redaction, multi-link review, provider-scoped
+  Gemini keys in Windows Credential Manager, and native **Pair MCP
+  (Antigravity)** proposals.
 
 Private, guest, fullscreen and split-view windows use standard Chromium
 controls. Internal pages also use standard controls. The spatial view shows

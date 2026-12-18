@@ -6,10 +6,11 @@
 
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
-#include "base/memory/raw_ref.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_ui.h"
 #include "darkwolf/browser/agent_session.h"
@@ -28,14 +29,15 @@ bool ValidProposalId(const std::string& id) {
 
 class AgentPairing::Impl {
  public:
-  explicit Impl(content::WebUI& web_ui) : web_ui_(web_ui) {}
+  explicit Impl(content::WebUI& web_ui) : web_ui_(&web_ui) {}
+  explicit Impl(BrowserWindowInterface& window) : window_(window.GetWeakPtr()) {}
   ~Impl() { Stop(); }
 
   bool Start(std::vector<content::WeakDocumentPtr> documents,
              std::string& descriptor) {
     Stop();
     descriptor.clear();
-    if (!AreAgentDocumentsValid(*web_ui_, documents, {})) return false;
+    if (!DocumentsValid(documents, {}, true)) return false;
     documents_ = std::move(documents);
     for (const auto& document : documents_) {
       urls_.push_back(document.AsRenderFrameHostIfValid()->GetLastCommittedURL());
@@ -53,13 +55,16 @@ class AgentPairing::Impl {
     return true;
   }
 
-  bool GetProposal(std::string& id, std::string& prompt) {
+  bool GetProposal(std::string& id, std::string& prompt,
+                   std::vector<GURL>* out_urls) {
     id.clear();
     prompt.clear();
+    if (out_urls) out_urls->clear();
     Check();
     if (!pipe_) return false;
     id = pending_id_;
     prompt = pending_prompt_;
+    if (out_urls) *out_urls = pending_urls_;
     return true;
   }
 
@@ -71,6 +76,7 @@ class AgentPairing::Impl {
     (void)accepted;
     pending_id_.clear();
     pending_prompt_.clear();
+    pending_urls_.clear();
     proposal_deadline_ = {};
     return true;
   }
@@ -86,21 +92,33 @@ class AgentPairing::Impl {
     urls_.clear();
     pending_id_.clear();
     pending_prompt_.clear();
+    pending_urls_.clear();
     deadline_ = {};
     proposal_deadline_ = {};
   }
 
  private:
+  bool DocumentsValid(const std::vector<content::WeakDocumentPtr>& documents,
+                      const std::vector<GURL>& urls,
+                      bool require_active) const {
+    if (web_ui_) {
+      return AreAgentDocumentsValid(*web_ui_, documents, urls, require_active);
+    }
+    return window_ && AreWindowAgentDocumentsValid(*window_, nullptr, documents,
+                                                   urls, require_active);
+  }
+
   void Check() {
     if (!pipe_) return;
     if (base::TimeTicks::Now() >= deadline_ ||
-        !AreAgentDocumentsValid(*web_ui_, documents_, urls_, false)) {
+        !DocumentsValid(documents_, urls_, false)) {
       Stop();
       return;
     }
     if (!pending_id_.empty() && base::TimeTicks::Now() >= proposal_deadline_) {
       pending_id_.clear();
       pending_prompt_.clear();
+      pending_urls_.clear();
       proposal_deadline_ = {};
     }
     // Poll on the browser thread even when another desktop app has focus.
@@ -118,20 +136,35 @@ class AgentPairing::Impl {
       (**pipe_).respond(*incoming_id, false);
       return;
     }
+    std::vector<GURL> proposed_urls;
+    if (const auto* url_list = value->GetDict().FindList("urls")) {
+      for (const auto& item : *url_list) {
+        if (!item.is_string()) continue;
+        GURL candidate(item.GetString());
+        if (candidate.is_valid() && candidate.SchemeIsHTTPOrHTTPS() &&
+            !candidate.has_username() && !candidate.has_password() &&
+            proposed_urls.size() < 5) {
+          proposed_urls.push_back(std::move(candidate));
+        }
+      }
+    }
     if ((**pipe_).respond(*incoming_id, true)) {
       // Acknowledge only that the proposal is queued for local review.
       // No page data or provider output is returned to the helper.
       pending_id_ = *incoming_id;
       pending_prompt_ = *incoming_prompt;
+      pending_urls_ = std::move(proposed_urls);
       proposal_deadline_ = base::TimeTicks::Now() + base::Seconds(120);
     }
   }
 
-  const raw_ref<content::WebUI> web_ui_;
+  const raw_ptr<content::WebUI> web_ui_ = nullptr;
+  base::WeakPtr<BrowserWindowInterface> window_;
   std::optional<rust::Box<mcp::PipeBridge>> pipe_;
   std::vector<content::WeakDocumentPtr> documents_;
   std::vector<GURL> urls_;
   std::string pending_id_, pending_prompt_;
+  std::vector<GURL> pending_urls_;
   base::TimeTicks deadline_, proposal_deadline_;
   base::RepeatingTimer timer_;
   base::WeakPtrFactory<Impl> weak_factory_{this};
@@ -139,13 +172,16 @@ class AgentPairing::Impl {
 
 AgentPairing::AgentPairing(content::WebUI& web_ui)
     : impl_(std::make_unique<Impl>(web_ui)) {}
+AgentPairing::AgentPairing(BrowserWindowInterface& window)
+    : impl_(std::make_unique<Impl>(window)) {}
 AgentPairing::~AgentPairing() = default;
 bool AgentPairing::Start(std::vector<content::WeakDocumentPtr> documents,
                          std::string& descriptor) {
   return impl_->Start(std::move(documents), descriptor);
 }
-bool AgentPairing::GetProposal(std::string& id, std::string& prompt) {
-  return impl_->GetProposal(id, prompt);
+bool AgentPairing::GetProposal(std::string& id, std::string& prompt,
+                               std::vector<GURL>* urls) {
+  return impl_->GetProposal(id, prompt, urls);
 }
 bool AgentPairing::Resolve(const std::string& id, bool accepted) {
   return impl_->Resolve(id, accepted);

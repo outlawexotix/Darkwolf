@@ -1,5 +1,5 @@
-use crate::{frame, request, Capabilities, Error, Event, Provider, State};
-use serde_json::Value;
+use crate::{frame, request, Capabilities, Error, Event, Message, Provider, Role, State};
+use serde_json::{json, Value};
 
 #[derive(Default)]
 pub struct Anthropic {
@@ -21,6 +21,38 @@ impl Provider for Anthropic {
         let mut value = request(model, prompt)?;
         value["max_tokens"] = 1024.into();
         Ok(value)
+    }
+    fn encode_messages(
+        &self,
+        model: &str,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> Result<Value, Error> {
+        self.state.check()?;
+        if model.trim().is_empty() || messages.is_empty() {
+            return Err(Error::Malformed);
+        }
+        let mut wire = Vec::with_capacity(messages.len());
+        for msg in messages {
+            if msg.content.is_empty() {
+                return Err(Error::Malformed);
+            }
+            let role = match msg.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            wire.push(json!({"role": role, "content": msg.content}));
+        }
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 1024,
+            "messages": wire,
+            "stream": true
+        });
+        if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+            body["system"] = json!(sys);
+        }
+        Ok(body)
     }
     fn event(&mut self, input: &str) -> Result<Option<Event>, Error> {
         self.state.check()?;

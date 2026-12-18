@@ -1,6 +1,6 @@
 //! Minimal MCP stdio server. Pairing is supplied by the local browser through
 //! DARKWOLF_MCP_PAIRING. Never print the pairing descriptor to stdout or logs.
-use darkwolf_mcp_bridge::propose_comparison;
+use darkwolf_mcp_bridge::{propose_comparison, propose_research_session};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
@@ -12,29 +12,50 @@ const VERSION: &str = "2025-06-18";
 #[serde(deny_unknown_fields)]
 struct Call {
     name: String,
-    arguments: Arguments,
+    arguments: Value,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Arguments {
+struct ComparisonArguments {
     prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResearchArguments {
+    prompt: String,
+    urls: Vec<String>,
 }
 
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
 }
 
-fn tool() -> Value {
-    json!({
-        "name":"propose_comparison",
-        "description":"Propose a comparison of the two tabs already paired in Darkwolf. Local review is required before any provider request.",
-        "inputSchema":{
-            "type":"object",
-            "properties":{"prompt":{"type":"string","description":"Comparison task","maxLength":4000}},
-            "required":["prompt"], "additionalProperties":false
+fn tools() -> Value {
+    json!([
+        {
+            "name":"propose_comparison",
+            "description":"Propose a comparison of the tabs paired in Darkwolf. Local review is required before any provider request.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{"prompt":{"type":"string","description":"Comparison task","maxLength":4000}},
+                "required":["prompt"], "additionalProperties":false
+            }
+        },
+        {
+            "name":"propose_research_session",
+            "description":"Propose up to 5 HTTP(S) URLs and a research task for local review in Darkwolf. Nothing is opened or sent without local user approval.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "prompt":{"type":"string","description":"Research task","maxLength":4000},
+                    "urls":{"type":"array","items":{"type":"string","maxLength":2048},"minItems":1,"maxItems":5}
+                },
+                "required":["prompt","urls"], "additionalProperties":false
+            }
         }
-    })
+    ])
 }
 
 fn handle(message: Value, initialized: &mut bool, pairing: &str) -> Option<Value> {
@@ -72,16 +93,27 @@ fn handle(message: Value, initialized: &mut bool, pairing: &str) -> Option<Value
             if !params.is_null() && params != json!({}) {
                 return Some(error(id, -32602, "Invalid parameters"));
             }
-            json!({"tools":[tool()]})
+            json!({"tools":tools()})
         }
         "tools/call" if *initialized => {
             let Ok(call) = serde_json::from_value::<Call>(params) else {
                 return Some(error(id, -32602, "Invalid parameters"));
             };
-            if call.name != "propose_comparison" {
-                return Some(error(id, -32602, "Unknown tool"));
-            }
-            let queued = propose_comparison(pairing, &call.arguments.prompt);
+            let queued = match call.name.as_str() {
+                "propose_comparison" => {
+                    let Ok(args) = serde_json::from_value::<ComparisonArguments>(call.arguments) else {
+                        return Some(error(id, -32602, "Invalid parameters"));
+                    };
+                    propose_comparison(pairing, &args.prompt)
+                }
+                "propose_research_session" => {
+                    let Ok(args) = serde_json::from_value::<ResearchArguments>(call.arguments) else {
+                        return Some(error(id, -32602, "Invalid parameters"));
+                    };
+                    propose_research_session(pairing, &args.prompt, &args.urls)
+                }
+                _ => return Some(error(id, -32602, "Unknown tool")),
+            };
             json!({"content":[{"type":"text","text": if queued {
                 "Proposal queued for local review."
             } else {
@@ -149,8 +181,9 @@ mod tests {
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
         let reply = handle(list, &mut initialized, "").unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
+        assert_eq!(tools.len(), 2);
         assert_eq!(tools[0]["name"], "propose_comparison");
+        assert_eq!(tools[1]["name"], "propose_research_session");
     }
 
     #[test]

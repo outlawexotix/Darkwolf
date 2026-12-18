@@ -1,5 +1,5 @@
-use crate::{frame, request, Capabilities, Error, Event, Provider, State};
-use serde_json::Value;
+use crate::{frame, request, Capabilities, Error, Event, Message, Provider, Role, State};
+use serde_json::{json, Value};
 
 #[derive(Default)]
 pub struct OpenAi {
@@ -16,6 +16,32 @@ impl Provider for OpenAi {
     fn encode_request(&self, model: &str, prompt: &str) -> Result<Value, Error> {
         self.state.check()?;
         request(model, prompt)
+    }
+    fn encode_messages(
+        &self,
+        model: &str,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> Result<Value, Error> {
+        self.state.check()?;
+        if model.trim().is_empty() || messages.is_empty() {
+            return Err(Error::Malformed);
+        }
+        let mut wire = Vec::with_capacity(messages.len() + usize::from(system.is_some()));
+        if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+            wire.push(json!({"role": "system", "content": sys}));
+        }
+        for msg in messages {
+            if msg.content.is_empty() {
+                return Err(Error::Malformed);
+            }
+            let role = match msg.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            wire.push(json!({"role": role, "content": msg.content}));
+        }
+        Ok(json!({"model": model, "messages": wire, "stream": true}))
     }
     fn event(&mut self, input: &str) -> Result<Option<Event>, Error> {
         self.state.check()?;

@@ -1,6 +1,25 @@
 # Windows preview validation
 
-## Native spatial shell
+## 0.2.0 Preview
+
+- Compiled and linked all updated C++ and Rust targets (`agent_credentials`,
+  `agent_pairing`, `agent_session`, `native_agent_panel`,
+  `spatial_workspace_view`, `darkwolf-agent`, `darkwolf-providers`,
+  `darkwolf-mcp-bridge`, `darkwolf-launcher`, `darkwolf-updater`) against the
+  pinned Chromium 159.0.8154.60 build with `gn check` passing.
+- `scripts/smoke-spatial.cjs` passed in an isolated headful browser, verifying
+  native accessibility names (including `DARKWOLF`, `Address and search`,
+  `Orbit left`, `Orbit right`, `Orbit: All`, `Compare`, `◎ Agent`, `×`,
+  `Pair MCP (Antigravity)`, `Redact detected PII/secrets before sending`, and
+  `Proposed links`), live panel titles, tab activation, and live navigation.
+- Rust test suites passed across all crates (`darkwolf-providers` 10/10,
+  `darkwolf-agent` 35/35 including PII redactor, structured multi-turn codec,
+  and incremental `StreamDecoder`, `darkwolf-mcp-bridge` including
+  `propose_research_session`, `darkwolf-launcher` 2/2, `darkwolf-updater` 6/6).
+- Python unit tests (`tests/verify_sync_test.py`, 7/7), WebUI tests (7/7), and
+  native-probe extension tests (4/4) all passed.
+
+## Native spatial shell (0.1.1)
 
 The native shell adds live tab surfaces and a browser-owned agent panel.
 The Windows native shell compiled and linked with the pinned Chromium build.
