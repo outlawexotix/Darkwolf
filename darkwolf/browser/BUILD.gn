@@ -40,10 +40,18 @@ source_set("browser") {
     "chatgpt_models.h",
     "darkwolf_ui.cc",
     "darkwolf_ui.h",
+    "feature_flags.cc",
+    "feature_flags.h",
     "native_agent_panel.cc",
     "native_agent_panel.h",
+    "page_insights.cc",
+    "page_insights.h",
+    "page_insights_diff.cc",
+    "page_insights_diff.h",
     "spatial_workspace_view.cc",
     "spatial_workspace_view.h",
+    "workspace_snapshot.cc",
+    "workspace_snapshot.h",
   ]
   public_deps = [
     ":mojo_bindings",
@@ -56,14 +64,21 @@ source_set("browser") {
     "//base",
     "//chrome/browser:browser_process",
     "//chrome/browser:primitives",
+    "//chrome/browser/history",
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui:browser_commands",
+    "//chrome/browser/ui:browser_tabstrip",
     "//chrome/browser/ui:ui_features",
+    "//chrome/browser/ui/select_file_policy",
     "//chrome/browser/ui/tabs:tab_group",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/thumbnails",
     "//chrome/common",
     "//components/prefs",
+    "//components/history/core/browser",
+    "//components/keyed_service/core",
+    "//components/tab_groups:tab_groups",
     "//components/tabs:public",
     "//content/public/common",
     "//darkwolf/agent:bridge",
@@ -77,15 +92,43 @@ source_set("browser") {
     "//ui/events",
     "//ui/gfx",
     "//ui/menus",
+    "//ui/shell_dialogs",
     "//ui/views",
     "//ui/views/controls/webview",
     "//services/network/public/cpp:cpp",
     "//services/network/public/mojom",
+    "//third_party/blink/public/mojom:mojom_core",
+    "//ui/accessibility",
     "//ui/accessibility:ax_base",
     "//url",
   ]
   libs = [
     "advapi32.lib",
     "bcrypt.lib",
+  ]
+}
+
+# Standalone tests keep release flag defaults and overrides verifiable without
+# starting a browser window.
+executable("darkwolf_browser_unittests") {
+  testonly = true
+  sources = [
+    "feature_flags.cc",
+    "feature_flags.h",
+    "feature_flags_unittest.cc",
+    "page_insights_diff.cc",
+    "page_insights_diff.h",
+    "page_insights_diff_unittest.cc",
+    "workspace_snapshot.cc",
+    "workspace_snapshot.h",
+    "workspace_snapshot_unittest.cc",
+  ]
+  deps = [
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/tab_groups:tab_groups",
+    "//testing/gtest",
+    "//url",
   ]
 }

@@ -50,9 +50,12 @@ OAuth uses the configured Cloud project's quota and billing where applicable.
 Requests omit browser cookies and reject redirects. OpenAI-compatible endpoints
 require HTTPS, with HTTP permitted only on literal loopback addresses.
 
-The native companion returns text and can open a reviewed HTTP or HTTPS link
-after a separate user action. It cannot click page elements, execute arbitrary
-scripts or install extensions.
+The native Agent can open reviewed links. When action proposals are enabled,
+it can propose a single click, text entry or HTTPS navigation on a selected
+document. Each action requires a separate approval and is canceled if the
+document changes. A click can submit a form or trigger a site's own behavior.
+The Agent does not expose arbitrary script execution or extension installation.
+See [workspace and Agent tools](WORKSPACES.md) for the review controls.
 
 Do not put API keys, browser profiles or native host registrations in the
 repository. Treat third-party extensions and native hosts as software running

@@ -34,8 +34,11 @@ interacting with the page.
 Private, guest, fullscreen and split-view windows use standard Chromium
 controls. Internal pages also use standard controls. The spatial view shows
 up to five eligible panels at a time, with all tabs retained in the browser.
-The agent currently supports requests, page context and reviewed link opening.
-It does not autonomously click or type into websites.
+The spatial **Menu** also provides workspace snapshots, tab search, grouping
+suggestions and local page comparisons. The Agent can propose individual
+clicks, text entry and HTTPS navigation when explicitly enabled and reviewed.
+See [workspace and Agent tools](../../docs/WORKSPACES.md) for details and
+[feature flags](../../docs/FEATURE_FLAGS.md) for rollout controls.
 
 ## Integration
 

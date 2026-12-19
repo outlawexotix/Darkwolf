@@ -3,18 +3,34 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <map>
 #include <utility>
 
+#include "base/feature_list.h"
+#include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
+#include "base/json/json_reader.h"
+#include "base/no_destructor.h"
 #include "base/functional/bind.h"
+#include "base/strings/string_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/cancelable_task_tracker.h"
+#include "base/task/thread_pool.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/tabs/public/tab_group.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/browser_context.h"
@@ -22,9 +38,12 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "darkwolf/browser/native_agent_panel.h"
+#include "darkwolf/browser/feature_flags.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/window.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/mojom/ui_base_types.mojom.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/compositor/layer.h"
@@ -44,6 +63,11 @@
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/controls/menu/menu_types.h"
+#include "ui/views/controls/scroll_view.h"
+#include "ui/views/layout/box_layout.h"
+#include "ui/views/widget/widget.h"
+#include "ui/views/window/dialog_delegate.h"
+#include "ui/shell_dialogs/selected_file_info.h"
 #include "url/gurl.h"
 
 namespace darkwolf {
@@ -58,7 +82,14 @@ constexpr SkColor kMuted = SkColorSetRGB(144, 171, 176);
 constexpr double kTau = 2 * std::numbers::pi;
 constexpr size_t kMaxVisibleCards = 5;
 constexpr int kCaptionWidth = 160;
+constexpr int kCaptionHeight = 40;
 constexpr int kShowStandardControls = 1;
+
+void ClipCaptionButtons(gfx::Canvas* canvas, int width) {
+  canvas->ClipRect(gfx::Rect(std::max(0, width - kCaptionWidth), 0,
+                             std::min(width, kCaptionWidth), kCaptionHeight),
+                   SkClipOp::kDifference);
+}
 
 // The lightweight views below have no public metadata of their own.
 template <typename T>
@@ -87,6 +118,251 @@ void DrawMark(gfx::Canvas* canvas, float x, float y, float scale) {
     canvas->DrawLine(gfx::PointF(x + p[0] * scale, y + p[1] * scale),
                      gfx::PointF(x + p[2] * scale, y + p[3] * scale), kLight);
   }
+}
+
+enum WorkspaceAction {
+  kOpenPalette = 3000000,
+  kSaveSnapshot,
+  kRestoreSnapshot,
+  kExportWorkspace,
+  kImportWorkspace,
+  kSuggestGroups,
+  kCompareText,
+  kWatchPage,
+  kViewPageChange,
+};
+
+struct WorkspaceCommand {
+  const char16_t* label;
+  WorkspaceAction action;
+};
+
+constexpr WorkspaceCommand kWorkspaceCommands[] = {
+    {u"Save workspace snapshot", kSaveSnapshot},
+    {u"Restore workspace snapshot", kRestoreSnapshot},
+    {u"Export workspace", kExportWorkspace},
+    {u"Import workspace", kImportWorkspace},
+    {u"Suggest tab groups", kSuggestGroups},
+    {u"Compare page text", kCompareText},
+    {u"Start or stop watching current page", kWatchPage},
+    {u"View latest page change", kViewPageChange},
+};
+
+bool WorkspaceCommandEnabled(WorkspaceAction action) {
+  switch (action) {
+    case kSaveSnapshot:
+    case kRestoreSnapshot:
+      return base::FeatureList::IsEnabled(kWorkspaceSnapshots);
+    case kExportWorkspace:
+    case kImportWorkspace:
+      return base::FeatureList::IsEnabled(kWorkspaceSnapshots) &&
+             base::FeatureList::IsEnabled(kPortableWorkspaces);
+    case kSuggestGroups:
+      return base::FeatureList::IsEnabled(kTabSuggestions);
+    case kCompareText:
+    case kWatchPage:
+    case kViewPageChange:
+      return base::FeatureList::IsEnabled(kPageInsights);
+    case kOpenPalette:
+      return base::FeatureList::IsEnabled(kCommandPalette);
+  }
+  return false;
+}
+
+struct ToolChoice {
+  std::u16string label;
+  base::RepeatingClosure action;
+};
+
+using ChoiceProvider = base::RepeatingCallback<std::vector<ToolChoice>(
+    const std::u16string&)>;
+using OpenHistory = base::RepeatingCallback<void(const GURL&)>;
+
+// A searchable native dialog used for tabs, commands and workspace choices.
+class ToolListView : public views::View, public views::TextfieldController {
+ public:
+  ToolListView(ChoiceProvider provider,
+               history::HistoryService* history,
+               OpenHistory open_history)
+      : provider_(std::move(provider)),
+        history_(history),
+        open_history_(std::move(open_history)) {
+    SetPreferredSize(gfx::Size(540, 360));
+    input_ = AddChildView(std::make_unique<views::Textfield>());
+    input_->SetController(this);
+    input_->SetPlaceholderText(u"Search");
+    input_->SetAccessibleName(u"Search choices");
+    for (size_t i = 0; i < 9; ++i) {
+      buttons_.push_back(AddChildView(std::make_unique<views::MdTextButton>(
+          base::BindRepeating(&ToolListView::Choose, base::Unretained(this), i),
+          u"")));
+    }
+    Refresh();
+  }
+
+  views::Textfield* input() const { return input_; }
+
+  void Layout(PassKey) override {
+    input_->SetBounds(8, 4, std::max(0, width() - 16), 36);
+    int y = 44;
+    for (const auto& button : buttons_) {
+      button->SetBounds(8, y, std::max(0, width() - 16), 32);
+      y += 35;
+    }
+  }
+
+  void ContentsChanged(views::Textfield*, const std::u16string& text) override {
+    tracker_.TryCancelAll();
+    history_choices_.clear();
+    Refresh();
+    if (!history_ || text.empty()) return;
+    history::QueryOptions options;
+    options.max_count = 5;
+    history_->QueryHistory(
+        text, options,
+        base::BindOnce(&ToolListView::HistoryResults, weak_.GetWeakPtr()),
+        &tracker_);
+  }
+
+ private:
+  void HistoryResults(history::QueryResults results) {
+    history_choices_.clear();
+    for (const auto& result : results) {
+      const GURL& url = result.url();
+      if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) continue;
+      std::u16string title = result.title();
+      if (title.empty()) title = base::UTF8ToUTF16(url.host());
+      auto open = base::BindRepeating(open_history_, url);
+      history_choices_.push_back({u"History · " + title, std::move(open)});
+    }
+    Refresh();
+  }
+
+  void Refresh() {
+    choices_ = provider_.Run(std::u16string(input_->GetText()));
+    for (auto& choice : history_choices_) {
+      if (choices_.size() >= buttons_.size()) break;
+      choices_.push_back(choice);
+    }
+    for (size_t i = 0; i < buttons_.size(); ++i) {
+      buttons_[i]->SetVisible(i < choices_.size());
+      if (i < choices_.size()) {
+        buttons_[i]->SetText(choices_[i].label);
+        buttons_[i]->SetTooltipText(choices_[i].label);
+      }
+    }
+  }
+
+  void Choose(size_t index) {
+    if (index >= choices_.size() || !choices_[index].action) return;
+    auto action = choices_[index].action;
+    GetWidget()->Close();
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                            std::move(action));
+  }
+
+  ChoiceProvider provider_;
+  raw_ptr<history::HistoryService> history_;
+  OpenHistory open_history_;
+  raw_ptr<views::Textfield> input_;
+  std::vector<raw_ptr<views::MdTextButton>> buttons_;
+  std::vector<ToolChoice> choices_;
+  std::vector<ToolChoice> history_choices_;
+  base::CancelableTaskTracker tracker_;
+  base::WeakPtrFactory<ToolListView> weak_{this};
+};
+
+class ToolPromptView : public views::View {
+ public:
+  explicit ToolPromptView(std::u16string hint) {
+    SetPreferredSize(gfx::Size(420, 76));
+    input_ = AddChildView(std::make_unique<views::Textfield>());
+    input_->SetPlaceholderText(hint);
+    input_->SetAccessibleName(hint);
+  }
+  views::Textfield* input() const { return input_; }
+  void Layout(PassKey) override {
+    input_->SetBounds(4, 8, std::max(0, width() - 8), 40);
+  }
+ private:
+  raw_ptr<views::Textfield> input_;
+};
+
+class ToolDialog : public views::DialogDelegate {
+ public:
+  explicit ToolDialog(const std::u16string& title) {
+    SetTitle(title);
+    SetModalType(ui::mojom::ModalType::kWindow);
+  }
+  void SetInitialFocus(views::View* view) { focus_ = view; }
+  views::View* GetInitiallyFocusedView() override { return focus_; }
+ private:
+  raw_ptr<views::View> focus_ = nullptr;
+};
+
+std::unique_ptr<views::DialogDelegate> TextDialog(const std::u16string& title,
+                                                 std::u16string text) {
+  auto dialog = std::make_unique<ToolDialog>(title);
+  dialog->SetButtons(static_cast<int>(ui::mojom::DialogButton::kOk));
+  auto scroll = std::make_unique<views::ScrollView>();
+  scroll->SetPreferredSize(gfx::Size(580, 320));
+  scroll->ClipHeightTo(320, 320);
+  auto label = std::make_unique<views::Label>(text);
+  label->SetMultiLine(true);
+  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  scroll->SetContents(std::move(label));
+  dialog->SetContentsView(std::move(scroll));
+  return dialog;
+}
+
+std::vector<WorkspaceSnapshot> ReadSnapshots(const base::FilePath& path) {
+  std::string data;
+  if (!base::ReadFileToStringWithMaxSize(path, &data, 8 * 1024 * 1024)) {
+    return {};
+  }
+  return ParseSnapshots(data);
+}
+
+bool WriteWorkspaceFile(const base::FilePath& path, std::string data) {
+  return base::ImportantFileWriter::WriteFileAtomically(path, data);
+}
+
+// All browser windows share the same sequence, so a save observes prior saves
+// before replacing the profile file.
+scoped_refptr<base::SequencedTaskRunner> WorkspaceStorageRunner() {
+  static const base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>>
+      runner(base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE}));
+  return *runner;
+}
+
+std::optional<std::vector<WorkspaceSnapshot>> AppendSnapshot(
+    const base::FilePath& path, WorkspaceSnapshot snapshot) {
+  std::vector<WorkspaceSnapshot> snapshots;
+  if (base::PathExists(path)) {
+    std::string data;
+    if (!base::ReadFileToStringWithMaxSize(path, &data, 8 * 1024 * 1024)) {
+      return std::nullopt;
+    }
+    auto value = base::JSONReader::Read(data, base::JSON_PARSE_RFC);
+    if (!value || !value->is_list()) return std::nullopt;
+    snapshots = ParseSnapshots(data);
+    if (snapshots.size() != value->GetList().size()) return std::nullopt;
+  }
+  snapshots.insert(snapshots.begin(), std::move(snapshot));
+  if (snapshots.size() > 20) snapshots.resize(20);
+  if (!WriteWorkspaceFile(path, SerializeSnapshots(snapshots))) {
+    return std::nullopt;
+  }
+  return snapshots;
+}
+
+std::optional<WorkspaceSnapshot> ReadWorkspaceFile(const base::FilePath& path) {
+  std::string data;
+  if (!base::ReadFileToStringWithMaxSize(path, &data, 8 * 1024 * 1024)) {
+    return std::nullopt;
+  }
+  return ParseSnapshot(data);
 }
 
 }  // namespace
@@ -120,8 +396,8 @@ class SpatialWorkspaceView::Grip : public views::View {
   }
 
   void Layout(PassKey) override {
-    const int close_w = 30;
-    const int pin_w = 74;
+    const int close_w = 44;
+    const int pin_w = 96;
     const int pad = 4;
     const int controls_w = close_w + pin_w + pad * 3;
     label_->SetBounds(12, 0, std::max(0, width() - controls_w - 16), height());
@@ -431,7 +707,6 @@ class SpatialWorkspaceView::ChromeBar : public views::View,
  public:
   explicit ChromeBar(SpatialWorkspaceView* owner)
       : owner_(owner), menu_(this) {
-    SetBackground(views::CreateSolidBackground(kPanel));
     brand_ = AddChildView(std::make_unique<views::Label>(u"DARKWOLF"));
     brand_->SetEnabledColor(kLight);
     back_ = AddButton(u"Back", IDC_BACK);
@@ -450,6 +725,14 @@ class SpatialWorkspaceView::ChromeBar : public views::View,
         base::BindRepeating(&ChromeBar::ShowMenu, base::Unretained(this)),
         u"Menu"));
     menu_.AddItem(kShowStandardControls, u"Show standard browser controls");
+    if (base::FeatureList::IsEnabled(kCommandPalette)) {
+      menu_.AddItem(kOpenPalette, u"Search tabs, history and commands");
+    }
+    for (const auto& command : kWorkspaceCommands) {
+      if (WorkspaceCommandEnabled(command.action)) {
+        menu_.AddItem(command.action, command.label);
+      }
+    }
     menu_.AddSeparator(ui::NORMAL_SEPARATOR);
     menu_.AddItem(IDC_BOOKMARK_THIS_TAB, u"Bookmark this page");
     menu_.AddItem(IDC_SHOW_BOOKMARK_MANAGER, u"Bookmarks");
@@ -474,7 +757,11 @@ class SpatialWorkspaceView::ChromeBar : public views::View,
 
   void OnPaint(gfx::Canvas* canvas) override {
     views::View::OnPaint(canvas);
+    canvas->Save();
+    ClipCaptionButtons(canvas, width());
+    canvas->FillRect(gfx::Rect(0, 0, width(), height()), kPanel);
     DrawMark(canvas, 13, 13, 2);
+    canvas->Restore();
   }
 
   void Layout(PassKey) override {
@@ -483,19 +770,19 @@ class SpatialWorkspaceView::ChromeBar : public views::View,
     int x = 43;
     brand_->SetBounds(x, 0, 92, h);
     x += 92 + pad;
-    back_->SetBounds(x, 5, 54, std::max(0, h - 10));
-    x += 54;
-    forward_->SetBounds(x, 5, 54, std::max(0, h - 10));
-    x += 54;
-    reload_->SetBounds(x, 5, 69, std::max(0, h - 10));
-    x += 69 + pad;
-    const int tail = 48 + 70 + 68 + pad * 2 + kCaptionWidth;
+    back_->SetBounds(x, 5, 72, std::max(0, h - 10));
+    x += 72;
+    forward_->SetBounds(x, 5, 72, std::max(0, h - 10));
+    x += 72;
+    reload_->SetBounds(x, 5, 82, std::max(0, h - 10));
+    x += 82 + pad;
+    const int tail = 48 + 82 + 78 + pad * 2 + kCaptionWidth;
     address_->SetBounds(x, 7, std::max(0, width() - x - tail),
                         std::max(0, h - 14));
     x = std::max(x, width() - tail + pad);
     new_tab_->SetBounds(x, 5, 43, std::max(0, h - 10));
-    agent_toggle_->SetBounds(x + 46, 5, 66, std::max(0, h - 10));
-    menu_button_->SetBounds(x + 115, 5, 65, std::max(0, h - 10));
+    agent_toggle_->SetBounds(x + 46, 5, 78, std::max(0, h - 10));
+    menu_button_->SetBounds(x + 127, 5, 75, std::max(0, h - 10));
   }
 
   bool HandleKeyEvent(views::Textfield* sender,
@@ -517,6 +804,9 @@ class SpatialWorkspaceView::ChromeBar : public views::View,
   }
 
   bool IsCommandIdEnabled(int command) const override {
+    if (command >= kOpenPalette && command <= kViewPageChange) {
+      return true;
+    }
     if (command == kShowStandardControls) {
       return !owner_->standard_controls_callback_.is_null();
     }
@@ -524,6 +814,13 @@ class SpatialWorkspaceView::ChromeBar : public views::View,
   }
 
   void ExecuteCommand(int command, int event_flags) override {
+    if (command >= kOpenPalette && command <= kViewPageChange) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&SpatialWorkspaceView::RunWorkspaceAction,
+                                    owner_->tools_weak_factory_.GetWeakPtr(),
+                                    command));
+      return;
+    }
     if (command == kShowStandardControls) {
       if (owner_->standard_controls_callback_) {
         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -563,6 +860,11 @@ SpatialWorkspaceView::SpatialWorkspaceView(BrowserWindowInterface* window,
       select_callback_(std::move(select_callback)),
       navigate_callback_(std::move(navigate_callback)),
       standard_controls_callback_(std::move(standard_controls_callback)) {
+  // Keep the spatial background above Chromium's native toolbar and content
+  // layers while its cards host the live WebContents.
+  SetPaintToLayer(ui::LAYER_TEXTURED);
+  SetBackground(views::CreateSolidBackground(kBackground));
+  layer()->SetFillsBoundsOpaquely(false);
   chrome_bar_ = AddNativeView(this, std::make_unique<ChromeBar>(this));
   scene_ = AddChildView(std::make_unique<views::View>());
   orbit_bar_ = AddChildView(std::make_unique<views::View>());
@@ -581,9 +883,16 @@ SpatialWorkspaceView::SpatialWorkspaceView(BrowserWindowInterface* window,
   orbit_right_ = orbit_bar_->AddChildView(std::make_unique<views::MdTextButton>(
       base::BindRepeating(&SpatialWorkspaceView::StepOrbit,
                           base::Unretained(this), 1), u"Orbit right"));
+  if (base::FeatureList::IsEnabled(kCommandPalette)) {
+    AddAccelerator(ui::Accelerator(
+        ui::VKEY_P, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN));
+  }
 }
 
 SpatialWorkspaceView::~SpatialWorkspaceView() {
+  if (file_dialog_) file_dialog_->ListenerDestroyed();
+  tool_dialog_widget_.reset();
+  tool_dialog_delegate_.reset();
   DetachTabs();
 }
 
@@ -745,6 +1054,8 @@ void SpatialWorkspaceView::Layout(PassKey) {
 }
 
 void SpatialWorkspaceView::OnPaint(gfx::Canvas* canvas) {
+  canvas->Save();
+  ClipCaptionButtons(canvas, width());
   views::View::OnPaint(canvas);
   canvas->DrawColor(kBackground);
   const int top = std::min(54, height());
@@ -778,6 +1089,7 @@ void SpatialWorkspaceView::OnPaint(gfx::Canvas* canvas) {
       target_y += 28.f;
     }
   }
+  canvas->Restore();
 }
 
 bool SpatialWorkspaceView::OnMouseWheel(const ui::MouseWheelEvent& event) {
@@ -808,6 +1120,16 @@ bool SpatialWorkspaceView::OnKeyPressed(const ui::KeyEvent& event) {
     return true;
   }
   return false;
+}
+
+bool SpatialWorkspaceView::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  if (base::FeatureList::IsEnabled(kCommandPalette) &&
+      accelerator == ui::Accelerator(
+          ui::VKEY_P, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN)) {
+    ShowPalette();
+    return true;
+  }
+  return views::View::AcceleratorPressed(accelerator);
 }
 
 void SpatialWorkspaceView::UpdateScene() {
@@ -1154,6 +1476,558 @@ void SpatialWorkspaceView::StopAnimation() {
   animation_.Stop();
   velocity_ = 0;
   snapping_ = false;
+}
+
+void SpatialWorkspaceView::ShowToolDialog(
+    std::unique_ptr<views::DialogDelegate> delegate) {
+  if (!GetWidget()) return;
+  ++tool_dialog_generation_;
+  tool_dialog_widget_.reset();
+  tool_dialog_delegate_.reset();
+  tool_dialog_delegate_ = std::move(delegate);
+  auto params = views::DialogDelegate::GetDialogWidgetInitParams(
+      tool_dialog_delegate_.get(), nullptr, GetWidget()->GetNativeView(),
+      gfx::Rect());
+  params.ownership = views::Widget::InitParams::CLIENT_OWNS_WIDGET;
+  tool_dialog_widget_ = std::make_unique<views::Widget>();
+  tool_dialog_widget_->Init(std::move(params));
+  tool_dialog_widget_->MakeCloseSynchronous(base::BindOnce(
+      [](base::WeakPtr<SpatialWorkspaceView> owner, int generation,
+         views::Widget::ClosedReason) {
+        if (owner) {
+          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE, base::BindOnce(&SpatialWorkspaceView::CloseToolDialog,
+                                        owner, generation));
+        }
+      },
+      tools_weak_factory_.GetWeakPtr(), tool_dialog_generation_));
+  tool_dialog_widget_->Show();
+}
+
+void SpatialWorkspaceView::CloseToolDialog(int generation) {
+  if (generation != tool_dialog_generation_) return;
+  tool_dialog_widget_.reset();
+  tool_dialog_delegate_.reset();
+}
+
+void SpatialWorkspaceView::RunWorkspaceAction(int action) {
+  auto* strip = window_->GetTabStripModel();
+  if (!strip || window_->GetProfile()->IsOffTheRecord()) return;
+  switch (action) {
+    case kOpenPalette:
+      if (base::FeatureList::IsEnabled(kCommandPalette)) ShowPalette();
+      break;
+    case kSaveSnapshot:
+      if (!base::FeatureList::IsEnabled(kWorkspaceSnapshots)) break;
+      if (!snapshots_loaded_) {
+        pending_snapshot_action_ = action;
+        if (!snapshots_loading_) LoadSnapshots();
+      } else {
+        SaveSnapshot();
+      }
+      break;
+    case kRestoreSnapshot:
+      if (!base::FeatureList::IsEnabled(kWorkspaceSnapshots)) break;
+      // Other browser windows may have saved a snapshot since the last read.
+      pending_snapshot_action_ = action;
+      if (!snapshots_loading_) LoadSnapshots();
+      break;
+    case kExportWorkspace:
+    case kImportWorkspace:
+      if (base::FeatureList::IsEnabled(kWorkspaceSnapshots) &&
+          base::FeatureList::IsEnabled(kPortableWorkspaces)) {
+        ChoosePortableFile(action == kExportWorkspace);
+      }
+      break;
+    case kSuggestGroups:
+      if (base::FeatureList::IsEnabled(kTabSuggestions)) SuggestGroups();
+      break;
+    case kCompareText:
+      if (base::FeatureList::IsEnabled(kPageInsights)) ComparePageText();
+      break;
+    case kWatchPage:
+      if (base::FeatureList::IsEnabled(kPageInsights)) TogglePageWatch();
+      break;
+    case kViewPageChange:
+      if (base::FeatureList::IsEnabled(kPageInsights)) ShowLastPageChange();
+      break;
+  }
+}
+
+void SpatialWorkspaceView::ShowPalette() {
+  if (window_->GetProfile()->IsOffTheRecord()) return;
+  auto provider = base::BindRepeating(
+      [](base::WeakPtr<SpatialWorkspaceView> owner,
+         const std::u16string& query) -> std::vector<ToolChoice> {
+        std::vector<ToolChoice> choices;
+        if (!owner) return choices;
+        auto* strip = owner->window_->GetTabStripModel();
+        if (!strip) return choices;
+        const auto needle = base::ToLowerASCII(query);
+        auto matches = [&needle](const std::u16string& text) {
+          return base::ToLowerASCII(text).find(needle) != std::u16string::npos;
+        };
+        struct Command {
+          const char16_t* label;
+          int id;
+        };
+        constexpr Command commands[] = {{u"New tab", IDC_NEW_TAB},
+                                         {u"Show history", IDC_SHOW_HISTORY},
+                                         {u"Show bookmarks", IDC_SHOW_BOOKMARK_MANAGER},
+                                         {u"Show downloads", IDC_SHOW_DOWNLOADS},
+                                         {u"Settings", IDC_OPTIONS}};
+        for (int i = 0; i < strip->count() && choices.size() < 7; ++i) {
+          auto* contents = strip->GetWebContentsAt(i);
+          if (!IsWebPage(contents)) continue;
+          auto label = contents->GetTitle();
+          auto host = base::UTF8ToUTF16(contents->GetLastCommittedURL().host());
+          auto url = base::UTF8ToUTF16(contents->GetLastCommittedURL().spec());
+          if (!matches(label) && !matches(url)) continue;
+          if (label.empty()) label = host;
+          choices.push_back({u"Tab · " + label,
+              base::BindRepeating(&SpatialWorkspaceView::CompleteSelection, owner,
+                                  contents->GetWeakPtr())});
+        }
+        for (const auto& command : commands) {
+          if (choices.size() >= 9) break;
+          if (matches(command.label) &&
+              chrome::IsCommandEnabled(owner->window_, command.id)) {
+            choices.push_back({u"Command · " + std::u16string(command.label),
+                base::BindRepeating(&SpatialWorkspaceView::PostCommand, owner,
+                                    command.id)});
+          }
+        }
+        for (const auto& command : kWorkspaceCommands) {
+          if (choices.size() >= 9) break;
+          if (WorkspaceCommandEnabled(command.action) && matches(command.label)) {
+            choices.push_back({u"Command · " + std::u16string(command.label),
+                base::BindRepeating(&SpatialWorkspaceView::RunWorkspaceAction,
+                                    owner, command.action)});
+          }
+        }
+        return choices;
+      },
+      tools_weak_factory_.GetWeakPtr());
+  auto* history = HistoryServiceFactory::GetForProfile(
+      window_->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+  auto open = base::BindRepeating(
+      [](base::WeakPtr<SpatialWorkspaceView> owner, const GURL& url) {
+        if (owner) owner->PostNavigation(base::UTF8ToUTF16(url.spec()));
+      },
+      tools_weak_factory_.GetWeakPtr());
+  auto dialog = std::make_unique<ToolDialog>(u"Search tabs, history and commands");
+  dialog->SetButtons(static_cast<int>(ui::mojom::DialogButton::kCancel));
+  auto list = std::make_unique<ToolListView>(std::move(provider), history,
+                                             std::move(open));
+  dialog->SetInitialFocus(list->input());
+  dialog->SetContentsView(std::move(list));
+  ShowToolDialog(std::move(dialog));
+}
+
+WorkspaceSnapshot SpatialWorkspaceView::CaptureSnapshot() const {
+  WorkspaceSnapshot snapshot;
+  auto* strip = window_->GetTabStripModel();
+  if (!strip || window_->GetProfile()->IsOffTheRecord()) return snapshot;
+  std::map<tab_groups::TabGroupId, int> groups;
+  auto* model = strip->group_model();
+  for (int i = 0; i < strip->count() && snapshot.tabs.size() < 100; ++i) {
+    auto* contents = strip->GetWebContentsAt(i);
+    if (!IsWebPage(contents)) continue;
+    auto url = SnapshotUrl(contents->GetLastCommittedURL().spec(), false);
+    if (!url) continue;
+    int group_index = -1;
+    auto group = strip->GetTabGroupForTab(i);
+    if (group && model && model->ContainsTabGroup(*group)) {
+      auto [it, inserted] = groups.emplace(*group, groups.size());
+      group_index = it->second;
+      if (inserted) {
+        const auto* visual = model->GetTabGroup(*group)->visual_data();
+        snapshot.groups.push_back(
+            {base::UTF16ToUTF8(visual->title()), static_cast<int>(visual->color())});
+      }
+    }
+    if (contents == strip->GetActiveWebContents()) {
+      snapshot.active_tab = static_cast<int>(snapshot.tabs.size());
+    }
+    snapshot.tabs.push_back({std::move(*url), group_index, IsPinned(contents)});
+  }
+  if (active_group_ && groups.contains(*active_group_)) {
+    snapshot.orbit_group = groups.at(*active_group_);
+  }
+  snapshot.compare = compare_mode_;
+  return snapshot;
+}
+
+void SpatialWorkspaceView::LoadSnapshots() {
+  snapshots_loading_ = true;
+  storage_runner_ = WorkspaceStorageRunner();
+  auto path = window_->GetProfile()->GetPath().AppendASCII("Darkwolf Workspaces.json");
+  storage_runner_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&ReadSnapshots, path),
+      base::BindOnce(&SpatialWorkspaceView::SnapshotsLoaded,
+                     tools_weak_factory_.GetWeakPtr()));
+}
+
+void SpatialWorkspaceView::SnapshotsLoaded(
+    std::vector<WorkspaceSnapshot> snapshots) {
+  snapshots_ = std::move(snapshots);
+  snapshots_loading_ = false;
+  snapshots_loaded_ = true;
+  const int action = std::exchange(pending_snapshot_action_, 0);
+  if (action == kSaveSnapshot) SaveSnapshot();
+  if (action == kRestoreSnapshot) RestoreSnapshot();
+}
+
+void SpatialWorkspaceView::PersistSnapshot(WorkspaceSnapshot snapshot) {
+  storage_runner_ = WorkspaceStorageRunner();
+  auto path = window_->GetProfile()->GetPath().AppendASCII("Darkwolf Workspaces.json");
+  storage_runner_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&AppendSnapshot, path, std::move(snapshot)),
+      base::BindOnce(&SpatialWorkspaceView::SnapshotSaved,
+                     tools_weak_factory_.GetWeakPtr()));
+}
+
+void SpatialWorkspaceView::SnapshotSaved(
+    std::optional<std::vector<WorkspaceSnapshot>> snapshots) {
+  if (snapshots) {
+    snapshots_ = std::move(*snapshots);
+  } else {
+    ShowToolDialog(TextDialog(u"Workspace snapshots",
+        u"The workspace file could not be saved. An existing invalid file is left unchanged."));
+  }
+}
+
+void SpatialWorkspaceView::SaveSnapshot() {
+  if (CaptureSnapshot().tabs.empty()) {
+    ShowToolDialog(TextDialog(u"Save workspace", u"Open a regular web page first."));
+    return;
+  }
+  auto dialog = std::make_unique<ToolDialog>(
+      u"Save workspace · URLs, including queries, stay in this profile");
+  auto prompt = std::make_unique<ToolPromptView>(u"Workspace name");
+  auto* input = prompt.get();
+  input->input()->SetText(u"Workspace " + base::NumberToString16(snapshots_.size() + 1));
+  dialog->SetInitialFocus(input->input());
+  dialog->SetContentsView(std::move(prompt));
+  dialog->SetButtonLabel(ui::mojom::DialogButton::kOk, u"Save");
+  dialog->SetAcceptCallback(base::BindOnce(
+      [](base::WeakPtr<SpatialWorkspaceView> owner, ToolPromptView* prompt) {
+        if (owner) owner->SaveSnapshotNamed(std::u16string(prompt->input()->GetText()));
+      },
+      tools_weak_factory_.GetWeakPtr(), base::Unretained(input)));
+  ShowToolDialog(std::move(dialog));
+}
+
+void SpatialWorkspaceView::SaveSnapshotNamed(std::u16string name) {
+  auto snapshot = CaptureSnapshot();
+  if (snapshot.tabs.empty()) return;
+  name = base::TrimWhitespace(name, base::TRIM_ALL);
+  if (name.empty()) name = u"Workspace";
+  snapshot.name = base::UTF16ToUTF8(name.substr(0, 80));
+  PersistSnapshot(std::move(snapshot));
+}
+
+void SpatialWorkspaceView::RestoreSnapshot() {
+  if (snapshots_.empty()) {
+    ShowToolDialog(TextDialog(u"Workspace snapshots", u"No snapshots have been saved yet."));
+    return;
+  }
+  auto provider = base::BindRepeating(
+      [](base::WeakPtr<SpatialWorkspaceView> owner,
+         const std::u16string& query) -> std::vector<ToolChoice> {
+        std::vector<ToolChoice> choices;
+        if (!owner) return choices;
+        for (const auto& snapshot : owner->snapshots_) {
+          auto name = base::UTF8ToUTF16(snapshot.name);
+          if (base::ToLowerASCII(name).find(base::ToLowerASCII(query)) ==
+              std::u16string::npos) continue;
+          choices.push_back({name, base::BindRepeating(
+              &SpatialWorkspaceView::ConfirmSnapshot, owner, snapshot)});
+        }
+        return choices;
+      },
+      tools_weak_factory_.GetWeakPtr());
+  auto dialog = std::make_unique<ToolDialog>(u"Restore workspace snapshot");
+  dialog->SetButtons(static_cast<int>(ui::mojom::DialogButton::kCancel));
+  auto list = std::make_unique<ToolListView>(std::move(provider), nullptr,
+                                             OpenHistory());
+  dialog->SetInitialFocus(list->input());
+  dialog->SetContentsView(std::move(list));
+  ShowToolDialog(std::move(dialog));
+}
+
+void SpatialWorkspaceView::ConfirmSnapshot(WorkspaceSnapshot snapshot) {
+  auto dialog = std::make_unique<ToolDialog>(u"Restore " + base::UTF8ToUTF16(snapshot.name));
+  std::u16string text = u"Open these tabs in this window? Existing tabs will stay open.\n\n";
+  for (const auto& tab : snapshot.tabs) {
+    text += base::UTF8ToUTF16(tab.url) + u"\n";
+  }
+  auto scroll = std::make_unique<views::ScrollView>();
+  scroll->SetPreferredSize(gfx::Size(520, 260));
+  scroll->ClipHeightTo(260, 260);
+  auto label = std::make_unique<views::Label>(text);
+  label->SetMultiLine(true);
+  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  scroll->SetContents(std::move(label));
+  dialog->SetContentsView(std::move(scroll));
+  dialog->SetButtonLabel(ui::mojom::DialogButton::kOk, u"Open tabs");
+  dialog->SetAcceptCallback(base::BindOnce(&SpatialWorkspaceView::ApplySnapshot,
+                                            tools_weak_factory_.GetWeakPtr(),
+                                            std::move(snapshot)));
+  ShowToolDialog(std::move(dialog));
+}
+
+void SpatialWorkspaceView::ApplySnapshot(WorkspaceSnapshot snapshot) {
+  auto* strip = window_->GetTabStripModel();
+  if (!strip || window_->GetProfile()->IsOffTheRecord()) return;
+  std::vector<base::WeakPtr<content::WebContents>> opened;
+  for (const auto& tab : snapshot.tabs) {
+    auto url = SnapshotUrl(tab.url, false);
+    auto* contents = url ? chrome::AddAndReturnTabAt(window_, GURL(*url), -1, false)
+                         : nullptr;
+    opened.push_back(contents ? contents->GetWeakPtr() : nullptr);
+  }
+  std::vector<std::optional<tab_groups::TabGroupId>> groups(snapshot.groups.size());
+  if (strip->SupportsTabGroups()) {
+    for (size_t g = 0; g < snapshot.groups.size(); ++g) {
+      std::vector<int> indices;
+      for (size_t t = 0; t < opened.size(); ++t) {
+        if (snapshot.tabs[t].group != static_cast<int>(g) || !opened[t]) continue;
+        int index = strip->GetIndexOfWebContents(opened[t].get());
+        if (index >= 0) indices.push_back(index);
+      }
+      std::sort(indices.begin(), indices.end());
+      if (indices.empty()) continue;
+      groups[g] = strip->AddToNewGroup(indices);
+      strip->ChangeTabGroupVisuals(*groups[g],
+          tab_groups::TabGroupVisualData(base::UTF8ToUTF16(snapshot.groups[g].title),
+              static_cast<tab_groups::TabGroupColorId>(snapshot.groups[g].color)));
+    }
+  }
+  for (size_t i = 0; i < opened.size(); ++i) {
+    if (opened[i] && snapshot.tabs[i].agent_pinned) {
+      if (pinned_.size() >= 2) pinned_.erase(pinned_.begin());
+      pinned_.push_back(opened[i]);
+    }
+  }
+  active_group_.reset();
+  if (snapshot.orbit_group >= 0 &&
+      snapshot.orbit_group < static_cast<int>(groups.size())) {
+    active_group_ = groups[snapshot.orbit_group];
+  }
+  compare_mode_ = snapshot.compare;
+  ScheduleRefresh();
+  if (snapshot.active_tab >= 0 && snapshot.active_tab < static_cast<int>(opened.size()) &&
+      opened[snapshot.active_tab]) {
+    // The browser switches tabs after detaching spatial WebViews. Activating
+    // directly here would destroy this view during the dialog's accept callback.
+    select_callback_.Run(opened[snapshot.active_tab].get());
+  }
+}
+
+void SpatialWorkspaceView::ChoosePortableFile(bool export_file) {
+  if (file_dialog_ || !GetWidget()) return;
+  auto* strip = window_->GetTabStripModel();
+  auto* active = strip ? strip->GetActiveWebContents() : nullptr;
+  if (!active) return;
+  exporting_ = export_file;
+  if (export_file) {
+    pending_export_ = CaptureSnapshot();
+    if (pending_export_->tabs.empty()) {
+      pending_export_.reset();
+      ShowToolDialog(TextDialog(u"Export workspace", u"Open a regular web page first."));
+      return;
+    }
+    pending_export_->name = "Darkwolf workspace";
+  }
+  file_dialog_ = ui::SelectFileDialog::Create(
+      this, std::make_unique<ChromeSelectFilePolicy>(active));
+  ui::SelectFileDialog::FileTypeInfo types(
+      std::vector<ui::SelectFileDialog::FileTypeInfo::FileExtensionList>{
+          {FILE_PATH_LITERAL("json")}});
+  file_dialog_->SelectFile(
+      export_file ? ui::SelectFileDialog::SELECT_SAVEAS_FILE
+                  : ui::SelectFileDialog::SELECT_OPEN_FILE,
+      export_file ? u"Export workspace · Queries and fragments are removed"
+                  : u"Import workspace",
+      export_file ? base::FilePath(FILE_PATH_LITERAL("Darkwolf Workspace.json"))
+                  : base::FilePath(),
+      &types, 1, FILE_PATH_LITERAL("json"), GetWidget()->GetNativeWindow());
+}
+
+void SpatialWorkspaceView::FileSelected(const ui::SelectedFileInfo& file,
+                                        int index) {
+  const auto path = file.path();
+  file_dialog_.reset();
+  storage_runner_ = WorkspaceStorageRunner();
+  if (exporting_ && pending_export_) {
+    auto json = SerializeSnapshot(*pending_export_);
+    pending_export_.reset();
+    storage_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&WriteWorkspaceFile, path, std::move(json)),
+        base::BindOnce(
+            [](base::WeakPtr<SpatialWorkspaceView> owner, bool success) {
+              if (owner) {
+                owner->ShowToolDialog(TextDialog(
+                    u"Export workspace", success
+                        ? u"Workspace exported. Queries, fragments and credentials were removed."
+                        : u"The workspace file could not be written."));
+              }
+            },
+            tools_weak_factory_.GetWeakPtr()));
+  } else if (!exporting_) {
+    storage_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&ReadWorkspaceFile, path),
+        base::BindOnce(&SpatialWorkspaceView::PortableImported,
+                       tools_weak_factory_.GetWeakPtr()));
+  }
+}
+
+void SpatialWorkspaceView::FileSelectionCanceled() {
+  file_dialog_.reset();
+  pending_export_.reset();
+}
+
+void SpatialWorkspaceView::PortableImported(
+    std::optional<WorkspaceSnapshot> snapshot) {
+  if (!snapshot) {
+    ShowToolDialog(TextDialog(u"Import workspace",
+                             u"This file is not a valid Darkwolf workspace."));
+    return;
+  }
+  ConfirmSnapshot(std::move(*snapshot));
+}
+
+void SpatialWorkspaceView::SuggestGroups() {
+  auto* strip = window_->GetTabStripModel();
+  if (!strip || !strip->SupportsTabGroups()) return;
+  std::map<std::string, int> counts;
+  for (int i = 0; i < strip->count(); ++i) {
+    auto* contents = strip->GetWebContentsAt(i);
+    if (IsWebPage(contents) && !strip->GetTabGroupForTab(i)) {
+      ++counts[std::string(contents->GetLastCommittedURL().host())];
+    }
+  }
+  std::erase_if(counts, [](const auto& entry) { return entry.second < 2; });
+  if (counts.empty()) {
+    ShowToolDialog(TextDialog(u"Tab group suggestions",
+        u"No ungrouped web tabs share a host right now."));
+    return;
+  }
+  auto provider = base::BindRepeating(
+      [](base::WeakPtr<SpatialWorkspaceView> owner, std::map<std::string, int> counts,
+         const std::u16string& query) -> std::vector<ToolChoice> {
+        std::vector<ToolChoice> choices;
+        if (!owner) return choices;
+        for (const auto& [host, count] : counts) {
+          auto label = base::UTF8ToUTF16(host);
+          if (base::ToLowerASCII(label).find(base::ToLowerASCII(query)) ==
+              std::u16string::npos) continue;
+          choices.push_back({u"Group " + base::NumberToString16(count) +
+              u" tabs · " + label,
+              base::BindRepeating(&SpatialWorkspaceView::GroupHost, owner, host)});
+        }
+        return choices;
+      },
+      tools_weak_factory_.GetWeakPtr(), counts);
+  auto dialog = std::make_unique<ToolDialog>(u"Suggest tab groups");
+  dialog->SetButtons(static_cast<int>(ui::mojom::DialogButton::kCancel));
+  auto list = std::make_unique<ToolListView>(std::move(provider), nullptr,
+                                             OpenHistory());
+  dialog->SetInitialFocus(list->input());
+  dialog->SetContentsView(std::move(list));
+  ShowToolDialog(std::move(dialog));
+}
+
+void SpatialWorkspaceView::GroupHost(std::string host) {
+  auto* strip = window_->GetTabStripModel();
+  if (!strip || !strip->SupportsTabGroups()) return;
+  std::vector<int> indices;
+  for (int i = 0; i < strip->count(); ++i) {
+    auto* contents = strip->GetWebContentsAt(i);
+    if (IsWebPage(contents) && !strip->GetTabGroupForTab(i) &&
+        contents->GetLastCommittedURL().host() == host) {
+      indices.push_back(i);
+    }
+  }
+  if (indices.size() < 2) return;
+  auto group = strip->AddToNewGroup(indices);
+  auto* model = strip->group_model();
+  if (model && model->ContainsTabGroup(group)) {
+    const auto color = model->GetTabGroup(group)->visual_data()->color();
+    strip->ChangeTabGroupVisuals(group,
+        tab_groups::TabGroupVisualData(base::UTF8ToUTF16(host), color));
+  }
+  active_group_ = group;
+  ScheduleRefresh();
+}
+
+void SpatialWorkspaceView::ComparePageText() {
+  if (!page_insights_) page_insights_ = std::make_unique<PageInsights>();
+  auto* strip = window_->GetTabStripModel();
+  auto* first = strip ? strip->GetActiveWebContents() : nullptr;
+  content::WebContents* second = nullptr;
+  for (const auto& pin : pinned_) {
+    if (pin && pin.get() != first && IsWebPage(pin.get())) {
+      second = pin.get();
+      break;
+    }
+  }
+  if (!second && strip) {
+    for (int i = 0; i < strip->count(); ++i) {
+      auto* contents = strip->GetWebContentsAt(i);
+      if (contents != first && IsWebPage(contents)) {
+        second = contents;
+        break;
+      }
+    }
+  }
+  if (!IsWebPage(first) || !second) {
+    ShowToolDialog(TextDialog(u"Compare page text",
+                              u"Open two regular web pages to compare their visible text."));
+    return;
+  }
+  page_insights_->Compare(first, second, base::BindOnce(
+      [](base::WeakPtr<SpatialWorkspaceView> owner, std::optional<PageDiff> diff) {
+        if (!owner) return;
+        if (!diff) {
+          owner->ShowToolDialog(TextDialog(u"Compare page text",
+              u"The pages changed or their text could not be read."));
+        } else {
+          owner->ShowToolDialog(TextDialog(u"Page text comparison",
+              diff->formatted.empty() ? u"No text differences found." : diff->formatted));
+        }
+      },
+      tools_weak_factory_.GetWeakPtr()));
+}
+
+void SpatialWorkspaceView::TogglePageWatch() {
+  if (!page_insights_) page_insights_ = std::make_unique<PageInsights>();
+  auto* strip = window_->GetTabStripModel();
+  auto* active = strip ? strip->GetActiveWebContents() : nullptr;
+  if (page_insights_->IsWatching(active)) {
+    page_insights_->StopWatching();
+    ShowToolDialog(TextDialog(u"Page watch", u"Stopped watching this page."));
+    return;
+  }
+  bool started = page_insights_->StartWatching(active, base::BindRepeating(
+      &SpatialWorkspaceView::PageChanged, tools_weak_factory_.GetWeakPtr()));
+  ShowToolDialog(TextDialog(u"Page watch", started
+      ? u"Watching the current live tab every 30 seconds. The page is not reloaded."
+      : u"Open a regular web page to watch its visible text."));
+}
+
+void SpatialWorkspaceView::PageChanged(const GURL& url, const PageDiff& diff) {
+  last_diff_ = diff;
+  last_diff_url_ = url.host();
+  orbit_hint_->SetText(u"Page changed · " + base::UTF8ToUTF16(last_diff_url_) +
+                       u" · Open Menu to view changes");
+}
+
+void SpatialWorkspaceView::ShowLastPageChange() {
+  ShowToolDialog(TextDialog(u"Latest page change", last_diff_
+      ? base::UTF8ToUTF16(last_diff_url_) + u"\n\n" + last_diff_->formatted
+      : u"No changes have been detected during this session."));
 }
 
 BEGIN_METADATA(SpatialWorkspaceView)

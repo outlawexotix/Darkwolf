@@ -9,11 +9,17 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "darkwolf/browser/page_insights.h"
+#include "darkwolf/browser/workspace_snapshot.h"
 #include "ui/gfx/geometry/point_f.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 #include "ui/views/view.h"
+
+class GURL;
 
 class BrowserWindowInterface;
 namespace gfx {
@@ -23,10 +29,15 @@ class Point;
 namespace content {
 class WebContents;
 }
+namespace ui {
+struct SelectedFileInfo;
+}
 
 namespace views {
 class Label;
 class MdTextButton;
+class DialogDelegate;
+class Widget;
 }
 
 namespace darkwolf {
@@ -34,7 +45,8 @@ namespace darkwolf {
 // A native Views surface. The browser must detach its normal WebView before
 // AttachTabs(), and call DetachTabs() before reattaching it or changing tabs.
 // The WebContents remain owned by the tab strip throughout.
-class SpatialWorkspaceView : public views::View {
+class SpatialWorkspaceView : public views::View,
+                             public ui::SelectFileDialog::Listener {
   METADATA_HEADER(SpatialWorkspaceView, views::View)
 
  public:
@@ -64,6 +76,7 @@ class SpatialWorkspaceView : public views::View {
   void OnPaint(gfx::Canvas* canvas) override;
   bool OnMouseWheel(const ui::MouseWheelEvent& event) override;
   bool OnKeyPressed(const ui::KeyEvent& event) override;
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
 
  private:
   class Card;
@@ -95,6 +108,30 @@ class SpatialWorkspaceView : public views::View {
   void Animate();
   void UpdateScene();
   void StopAnimation();
+  void RunWorkspaceAction(int action);
+  void ShowPalette();
+  void SaveSnapshot();
+  void SaveSnapshotNamed(std::u16string name);
+  void RestoreSnapshot();
+  void ConfirmSnapshot(WorkspaceSnapshot snapshot);
+  void ApplySnapshot(WorkspaceSnapshot snapshot);
+  WorkspaceSnapshot CaptureSnapshot() const;
+  void LoadSnapshots();
+  void SnapshotsLoaded(std::vector<WorkspaceSnapshot> snapshots);
+  void PersistSnapshot(WorkspaceSnapshot snapshot);
+  void SnapshotSaved(std::optional<std::vector<WorkspaceSnapshot>> snapshots);
+  void ChoosePortableFile(bool export_file);
+  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
+  void FileSelectionCanceled() override;
+  void PortableImported(std::optional<WorkspaceSnapshot> snapshot);
+  void SuggestGroups();
+  void GroupHost(std::string host);
+  void ComparePageText();
+  void TogglePageWatch();
+  void PageChanged(const GURL& url, const PageDiff& diff);
+  void ShowLastPageChange();
+  void ShowToolDialog(std::unique_ptr<views::DialogDelegate> delegate);
+  void CloseToolDialog(int generation);
 
   raw_ptr<BrowserWindowInterface> window_;
   SelectCallback select_callback_;
@@ -125,7 +162,23 @@ class SpatialWorkspaceView : public views::View {
   base::TimeTicks last_tick_;
   base::RepeatingTimer animation_;
   bool refresh_pending_ = false;
+  bool snapshots_loaded_ = false;
+  bool snapshots_loading_ = false;
+  int pending_snapshot_action_ = 0;
+  bool exporting_ = false;
+  std::vector<WorkspaceSnapshot> snapshots_;
+  std::optional<WorkspaceSnapshot> pending_export_;
+  scoped_refptr<base::SequencedTaskRunner> storage_runner_;
+  scoped_refptr<ui::SelectFileDialog> file_dialog_;
+  std::unique_ptr<PageInsights> page_insights_;
+  std::optional<PageDiff> last_diff_;
+  std::string last_diff_url_;
+  std::unique_ptr<views::DialogDelegate> tool_dialog_delegate_;
+  std::unique_ptr<views::Widget> tool_dialog_widget_;
+  int tool_dialog_generation_ = 0;
   base::WeakPtrFactory<SpatialWorkspaceView> weak_factory_{this};
+  // Tab attachment invalidates weak_factory_, while tools survive refreshes.
+  base::WeakPtrFactory<SpatialWorkspaceView> tools_weak_factory_{this};
 };
 
 }  // namespace darkwolf

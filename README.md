@@ -8,16 +8,27 @@ Darkwolf is an independent Windows browser built on Chromium. Its native spatial
 
 ## Download
 
-Get **Darkwolf 0.3.0 Preview** from [GitHub Releases](https://github.com/outlawexotix/Darkwolf/releases/tag/v0.3.0). Download the Windows x64 setup and its `.sha256` file, then verify the checksum before installing. The unsigned preview may trigger Windows SmartScreen. [Installation and updates](docs/INSTALLATION.md) explains the per-user setup and updater.
+Get **Darkwolf 0.4.0 Preview** from [GitHub Releases](https://github.com/outlawexotix/Darkwolf/releases/tag/v0.4.0). Download the Windows x64 setup and its `.sha256` file, then verify the checksum before installing. The unsigned preview may trigger Windows SmartScreen. [Installation and updates](docs/INSTALLATION.md) explains the per-user setup and updater.
 
 ## What’s new
+
+- **Workspace snapshots** save and restore tabs and groups. Import and export portable workspaces with URL queries, fragments and credentials removed.
+- **Workspace search and page insights** find tabs and commands, suggest related groups, compare page text and watch live pages for changes.
+- **Agent controls** show source citations, require review for browser actions, and display session activity and provider usage.
+- **Feature flags** let you control the new tools locally. Native startup, feature visibility and snapshot restoration were tested in an isolated Windows runtime.
+
+## Account sign-in
 
 - **ChatGPT subscription sign-in** connects eligible plans through OpenAI’s sign-in flow. Switch accounts and choose a model from the signed-in account’s catalog.
 - **Gemini Google sign-in** connects through a Google Cloud Desktop OAuth client. Gemini API requests use the project’s quota and may incur charges. Google AI Pro and Ultra consumer subscriptions do not provide third-party API quota.
 - **Safer requests** include an exact request review, optional PII and secret redaction, and account checks before sending. OAuth credentials are protected with Windows DPAPI.
 - **Native panel and startup fixes** improve the Agent panel’s layout. Launcher and spatial navigation smoke tests cover startup, tab selection and orbit switching.
 
-Read the [0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md) and [sign-in setup](docs/AGENT_AUTH.md).
+Read the [0.4.0 release notes](docs/RELEASE_NOTES_0.4.0.md) and [sign-in setup](docs/AGENT_AUTH.md).
+
+See [workspace and Agent tools](docs/WORKSPACES.md)
+for snapshots, search, page comparisons, reviewed actions and usage reporting.
+See [feature flags](docs/FEATURE_FLAGS.md) for local rollout controls.
 
 ## Using Darkwolf
 

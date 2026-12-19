@@ -2,6 +2,7 @@
 #define DARKWOLF_BROWSER_AGENT_SESSION_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,12 @@ bool AreWindowAgentDocumentsValid(
 struct ConversationTurn {
   std::string role;
   std::string content;
+};
+
+// Token counts are populated only when the provider reports them.
+struct AgentUsage {
+  std::optional<int> input_tokens;
+  std::optional<int> output_tokens;
 };
 
 // A workspace-scoped session. All document references are browser-owned and
@@ -73,6 +80,7 @@ class AgentSession {
                           const std::string& prompt,
                           std::vector<ConversationTurn> history,
                           bool redact_pii,
+                          bool allow_actions,
                           const std::string& oauth_account,
                           const std::string& google_project,
                           mojom::TabOverview::PrepareAgentCallback callback);
@@ -84,6 +92,9 @@ class AgentSession {
   void DeleteCredential(const std::string& provider, const std::string& endpoint,
                         mojom::TabOverview::DeleteAgentCredentialCallback callback);
   mojom::AgentStatusPtr GetStatus();
+  AgentUsage GetUsage() const;
+  // Redacted as configured and identical to the page text in the request review.
+  const std::vector<std::string>& GetReviewedPages() const;
   void Stop();
 
  private:
