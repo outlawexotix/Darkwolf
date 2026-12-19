@@ -38,6 +38,15 @@ inline bool IsGeminiEndpointForModel(std::string_view endpoint, std::string_view
       std::string(model) + std::string(kGeminiSuffix);
 }
 
+// Google Cloud project IDs are used in the quota-project request header.
+inline bool IsGoogleProject(std::string_view project) {
+  auto lower = [](char c) { return c >= 'a' && c <= 'z'; };
+  auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  return project.size() >= 6 && project.size() <= 30 && lower(project.front()) &&
+      (lower(project.back()) || digit(project.back())) &&
+      std::ranges::all_of(project, [&](char c) { return lower(c) || digit(c) || c == '-'; });
+}
+
 }  // namespace darkwolf
 
 #endif  // DARKWOLF_BROWSER_AGENT_ENDPOINTS_H_

@@ -1,8 +1,9 @@
 # Darkwolf local MCP bridge
 
 This optional Windows-only bridge lets an explicitly paired MCP client propose a
-comparison of two tabs already selected in the Darkwolf workspace. It exposes
-one tool, `propose_comparison`. It cannot enumerate tabs, read page text, send
+comparison of selected tabs or a research session with a prompt and up to five
+HTTP(S) URLs. It exposes `propose_comparison` and `propose_research_session`.
+It cannot enumerate tabs, read page text, send
 requests to a provider, approve a request, or obtain results. The browser must
 validate the paired documents, route the proposal through its coordinator, and
 show the exact provider request for local approval before sending anything.
@@ -24,7 +25,7 @@ after stopping or closing the workspace. Do not run the helper without a
 descriptor expecting it to discover a browser.
 
 The MCP client sends normal newline-delimited JSON-RPC. The helper supports
-initialization, ping, tool listing and the single tool call. A queued reply only
+initialization, ping, tool listing and proposal calls. A queued reply only
 means that a proposal was handed to the browser for review. A failure may mean
 the session expired, stopped, was not paired, or the browser rejected it.
 

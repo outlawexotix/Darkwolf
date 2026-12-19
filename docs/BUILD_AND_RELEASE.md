@@ -23,6 +23,7 @@ for controls, build details and verification.
 ```powershell
 cargo test --workspace
 cargo test --manifest-path darkwolf/providers/Cargo.toml
+cargo test --manifest-path darkwolf/google-auth/Cargo.toml --locked
 cargo test --manifest-path darkwolf/native-host/Cargo.toml
 cd darkwolf/webui
 npm ci
@@ -63,6 +64,10 @@ node scripts/smoke-spatial.cjs chromium/src/out/DarkwolfNinja .work/spatial-test
 This opens an isolated browser and a separate accessibility inspector window.
 It checks native control names and tab navigation. Visual compositing,
 physical dragging and pointer hit testing require a desktop check.
+Add `--test-orbit` to exercise native orbit selection. Use
+`scripts/smoke-launcher.cjs` to check launcher startup, and
+`scripts/smoke-native-history.cjs` to exercise reviewed, redacted conversation
+history with a local streaming provider. Each test requires a new profile.
 
 ## Update verification
 
@@ -87,7 +92,8 @@ Install Inno Setup 7 and pass the location of its command-line compiler.
 
 The script obtains Chromium's GN runtime dependency list, stages the runtime
 without symbols and source maps, embeds the Darkwolf icon in the browser,
-and compiles the per-user installer in `release/`. Staging directories are
+packages the ChatGPT and Google sign-in helpers, and compiles the per-user
+installer in `release/`. Staging directories are
 kept under `.work/` for inspection. To reuse an existing GN dependency list,
 pass `-RuntimeDeps <path>`. The launcher icon is embedded by
 `scripts/build-launcher.ps1`.

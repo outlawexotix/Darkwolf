@@ -174,7 +174,9 @@ fn match_email(bytes: &[u8]) -> Option<usize> {
     pos += 1;
     let domain_start = pos;
     let mut last_dot = None;
-    while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'-' || bytes[pos] == b'.') {
+    while pos < bytes.len()
+        && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'-' || bytes[pos] == b'.')
+    {
         if bytes[pos] == b'.' {
             if pos == domain_start || bytes[pos - 1] == b'.' {
                 break;
@@ -187,7 +189,14 @@ fn match_email(bytes: &[u8]) -> Option<usize> {
     while pos > domain_start && bytes[pos - 1] == b'.' {
         pos -= 1;
     }
-    let dot = last_dot?;
+    let dot = if last_dot.is_some_and(|dot| dot >= pos) {
+        bytes[domain_start..pos]
+            .iter()
+            .rposition(|&b| b == b'.')
+            .map(|dot| dot + domain_start)?
+    } else {
+        last_dot?
+    };
     if dot <= domain_start || dot + 2 >= pos {
         return None;
     }
@@ -287,6 +296,16 @@ fn match_phone(bytes: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacts_emails_before_sentence_punctuation() {
+        for punctuation in [".", ",", "!", "?", ")", "..."] {
+            let input = format!("Contact alice@example.com{punctuation}");
+            let (redacted, count) = scan_and_redact(&input);
+            assert_eq!(count, 1, "{input}");
+            assert_eq!(redacted, format!("Contact [REDACTED_EMAIL]{punctuation}"));
+        }
+    }
 
     #[test]
     fn redacts_email_jwt_api_keys_ssn_and_phone() {

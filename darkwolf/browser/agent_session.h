@@ -73,6 +73,8 @@ class AgentSession {
                           const std::string& prompt,
                           std::vector<ConversationTurn> history,
                           bool redact_pii,
+                          const std::string& oauth_account,
+                          const std::string& google_project,
                           mojom::TabOverview::PrepareAgentCallback callback);
   void Approve(const std::string& review_id,
                mojom::TabOverview::ApproveAgentCallback callback);

@@ -34,6 +34,30 @@ Physical grab and toss, pointer hit testing, visual compositing, permission
 dialogs and extension toolbar actions still need Windows desktop verification.
 See [build and release](BUILD_AND_RELEASE.md).
 
+The spatial smoke script also has an optional, experimental native orbit check:
+`node scripts/smoke-spatial.cjs <installation-folder> <new-profile-folder> --test-orbit`.
+It uses Windows UI Automation to invoke the orbit buttons in the isolated browser
+and checks the active window title after each step. It assumes the second of two
+test tabs is initially selected, the title reflects the active tab, and the
+native buttons expose the UI Automation Invoke pattern. This check passed in an
+isolated Windows desktop session and does not replace physical gesture,
+pointer hit-testing or compositor checks.
+
+## Subscription and Google sign-in validation
+
+The ChatGPT helper passed Windows tests for credential protection, locking,
+account separation, PKCE and callback validation. The Google helper passed
+Windows tests for DPAPI, locking, PKCE and callback validation. The provider
+and agent Rust tests passed. Live account consent and paid inference require
+the user's own eligible account and have not been verified.
+
+The focused Windows build linked the updated native browser. The launcher
+smoke test opened a loopback page in an isolated profile. The spatial smoke
+test verified native accessibility, tab activation, navigation and orbit
+selection. `scripts/smoke-native-history.cjs` verified two requests against a
+loopback provider, including redaction and conversation history. The full
+Chromium build and installer were not rebuilt for this change.
+
 ## Earlier preview
 
 The 0.1.0 preview was built on Windows x64 with Chromium 159.0.8154.60.

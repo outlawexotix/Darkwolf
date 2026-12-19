@@ -32,6 +32,7 @@
 #include "darkwolf/agent/src/bridge.rs.h"
 #include "darkwolf/browser/agent_credentials.h"
 #include "darkwolf/browser/agent_endpoints.h"
+#include "darkwolf/browser/agent_oauth.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -64,13 +65,17 @@ std::string Json(const base::DictValue& value) {
 }
 
 bool ValidEndpoint(const std::string& provider, const GURL& url) {
-  if (provider == "gemini") return url.is_valid() && IsGeminiEndpoint(url.spec());
+  if (provider == "gemini" || provider == "gemini-oauth")
+    return url.is_valid() && IsGeminiEndpoint(url.spec());
   if (!url.is_valid() || url.has_username() || url.has_password() ||
       url.has_query() || url.has_ref()) {
     return false;
   }
   if (provider == "openai") {
     return url == GURL("https://api.openai.com/v1/chat/completions");
+  }
+  if (provider == "chatgpt-subscription") {
+    return url == GURL("https://api.openai.com/v1/responses");
   }
   if (provider == "anthropic") {
     return url == GURL("https://api.anthropic.com/v1/messages");
@@ -206,6 +211,8 @@ class AgentSession::Impl {
                const std::string& prompt,
                std::vector<ConversationTurn> history,
                bool redact_pii,
+               const std::string& oauth_account,
+               const std::string& google_project,
                mojom::TabOverview::PrepareAgentCallback callback) {
     Stop();
     if (endpoint.size() > 2048 || history.size() > 24) {
@@ -214,12 +221,16 @@ class AgentSession::Impl {
     }
     GURL url(endpoint);
     // The displayed endpoint must be the exact canonical URL used on the wire.
-    if (documents.size() > 2 || (web_ui_ && documents.size() != 2) ||
+    const bool oauth = provider == "chatgpt-subscription" || provider == "gemini-oauth";
+    if (documents.size() > 2 || (web_ui_ && (documents.size() != 2 || oauth)) ||
         !url.is_valid() || url.spec() != endpoint ||
         !ValidEndpoint(provider, url) ||
-        (provider == "gemini" && !IsGeminiEndpointForModel(endpoint, model)) ||
-        (use_saved_key ? !api_key.empty() :
-                         !ValidKey(api_key, provider != "openai-compatible")) || model.empty() ||
+        ((provider == "gemini" || provider == "gemini-oauth") && !IsGeminiEndpointForModel(endpoint, model)) ||
+        (oauth && (oauth_account.empty() || oauth_account.size() > 200)) ||
+        (provider == "gemini-oauth" && !IsGoogleProject(google_project)) ||
+        (oauth ? (use_saved_key || !api_key.empty()) :
+         (use_saved_key ? !api_key.empty() :
+                          !ValidKey(api_key, provider != "openai-compatible"))) || model.empty() ||
         model.size() > 200 || prompt.empty() || prompt.size() > 8000) {
       std::move(callback).Run(false, "", "", "Check the provider settings and prompt.");
       return;
@@ -236,6 +247,8 @@ class AgentSession::Impl {
     provider_ = provider;
     endpoint_ = url.spec();
     model_ = model;
+    oauth_account_ = oauth_account;
+    google_project_ = google_project;
     key_ = api_key;
     prompt_ = prompt;
     history_ = std::move(history);
@@ -281,6 +294,52 @@ class AgentSession::Impl {
     }
     // Review tokens are single-use. Redirects are rejected at the network layer.
     review_id_.clear();
+    if (provider_ == "chatgpt-subscription" || provider_ == "gemini-oauth") {
+      auto* strip = window_ ? window_->GetTabStripModel() : nullptr;
+      auto* contents = web_ui_ ? web_ui_->GetWebContents()
+                              : (strip ? strip->GetActiveWebContents() : nullptr);
+      if (!contents || contents->GetBrowserContext()->IsOffTheRecord()) {
+        Fail("The signed-in account is unavailable in this window.");
+        std::move(callback).Run(false, "The signed-in account is unavailable in this window.");
+        return;
+      }
+      status_->state = "running";
+      NotifyStatus();
+      approve_callback_ = std::move(callback);
+      auto token_callback = base::BindRepeating(&Impl::OnSubscriptionToken, weak_factory_.GetWeakPtr());
+      if (provider_ == "gemini-oauth") {
+        auth_.StartGoogle(contents->GetBrowserContext()->GetPath().Append(FILE_PATH_LITERAL("Darkwolf Gemini")),
+                          AgentOAuth::Operation::kToken, std::move(token_callback));
+      } else {
+        auth_.Start(contents->GetBrowserContext()->GetPath().Append(FILE_PATH_LITERAL("Darkwolf ChatGPT")),
+                    AgentOAuth::Operation::kToken, std::move(token_callback));
+      }
+      return;
+    }
+    StartNetwork(std::move(callback));
+  }
+
+  void OnSubscriptionToken(base::DictValue result) {
+    CheckDocuments();
+    auto* token = result.FindString("access_token");
+    const bool google = provider_ == "gemini-oauth";
+    const auto* account = result.FindString(google ? "session_id" : "active_id");
+    const auto* project = result.FindString("project_id");
+    const bool valid = result.FindBool("ok").value_or(false) && token &&
+        !token->empty() && token->size() <= 32768 &&
+        account && *account == oauth_account_ && (!google || (project && *project == google_project_)) &&
+        std::ranges::all_of(*token, [](unsigned char c) { return c >= 33 && c <= 126; });
+    if (!status_ || status_->state != "running" || !approve_callback_ || !DocumentsValid() || !valid) {
+      if (token) EraseSecret(*token);
+      if (approve_callback_) Fail("The signed-in account changed or expired. Sign in and review again.");
+      return;
+    }
+    key_.swap(*token);
+    EraseSecret(*token);
+    StartNetwork(std::move(approve_callback_));
+  }
+
+  void StartNetwork(mojom::TabOverview::ApproveAgentCallback callback) {
     auto request = std::make_unique<network::ResourceRequest>();
     request->url = GURL(endpoint_);
     request->method = "POST";
@@ -289,6 +348,9 @@ class AgentSession::Impl {
     request->headers.SetHeader("Accept", "text/event-stream");
     if (provider_ == "gemini") {
       request->headers.SetHeader("x-goog-api-key", key_);
+    } else if (provider_ == "gemini-oauth") {
+      request->headers.SetHeader("Authorization", "Bearer " + key_);
+      request->headers.SetHeader("x-goog-user-project", google_project_);
     } else if (provider_ == "anthropic") {
       request->headers.SetHeader("anthropic-version", "2023-06-01");
       request->headers.SetHeader("x-api-key", key_);
@@ -302,8 +364,8 @@ class AgentSession::Impl {
     status_->state = "running";
     status_->output.clear();
     NotifyStatus();
-    const std::string codec =
-        provider_ == "gemini" || provider_ == "anthropic" ? provider_ : "openai";
+    const std::string codec = provider_ == "gemini-oauth" ? "gemini" :
+        (provider_ == "gemini" || provider_ == "anthropic" || provider_ == "chatgpt-subscription" ? provider_ : "openai");
     stream_decoder_.emplace(agent::new_stream_decoder(codec));
     stream_bytes_received_ = 0;
     stream_consumer_ = std::make_unique<StreamConsumer>(this);
@@ -543,7 +605,9 @@ class AgentSession::Impl {
       if ((turn.role == "user" || turn.role == "assistant") && !turn.content.empty()) {
         base::DictValue item;
         item.Set("role", turn.role);
-        item.Set("content", turn.content);
+        item.Set("content", redact_pii_
+                                ? std::string(agent::redact_pii(turn.content))
+                                : turn.content);
         messages.Append(std::move(item));
       }
     }
@@ -554,7 +618,8 @@ class AgentSession::Impl {
       messages.Append(std::move(current));
     }
     std::string messages_json = base::WriteJson(messages).value_or("");
-    const std::string codec = provider_ == "gemini" || provider_ == "anthropic" ? provider_ : "openai";
+    const std::string codec = provider_ == "gemini-oauth" ? "gemini" :
+        (provider_ == "gemini" || provider_ == "anthropic" || provider_ == "chatgpt-subscription" ? provider_ : "openai");
     body_ = std::string(agent::encode_conversation(codec, model_, kAgentSystemPrompt, messages_json));
     EraseSecret(messages_json);
     EraseSecret(input);
@@ -696,6 +761,7 @@ class AgentSession::Impl {
 
   void Fail(const std::string& message) {
     auto pending = std::move(pending_);
+    auto approval = std::move(approve_callback_);
     Clear();
     if (!status_) status_ = mojom::AgentStatus::New("failed", "", "", "", "");
     status_->state = "failed";
@@ -703,10 +769,13 @@ class AgentSession::Impl {
     status_->output.clear();
     NotifyStatus();
     if (pending) std::move(pending).Run(false, "", "", message);
+    if (approval) std::move(approval).Run(false, message);
   }
 
   void Clear() {
     weak_factory_.InvalidateWeakPtrs();
+    auth_.Cancel();
+    if (approve_callback_) std::move(approve_callback_).Run(false, "The request was stopped.");
     timer_.Stop();
     deadline_ = base::TimeTicks();
     loader_.reset();
@@ -739,6 +808,8 @@ class AgentSession::Impl {
     provider_.clear();
     endpoint_.clear();
     model_.clear();
+    oauth_account_.clear();
+    google_project_.clear();
     review_id_.clear();
     run_.clear();
     if (pending_) std::move(pending_).Run(false, "", "", "The request was stopped.");
@@ -749,6 +820,8 @@ class AgentSession::Impl {
   AgentSession::StatusCallback status_callback_;
   mojom::AgentStatusPtr status_;
   mojom::TabOverview::PrepareAgentCallback pending_;
+  mojom::TabOverview::ApproveAgentCallback approve_callback_;
+  AgentOAuth auth_;
   std::vector<content::WeakDocumentPtr> documents_;
   std::vector<GURL> document_urls_;
   std::vector<base::DictValue> pages_;
@@ -768,6 +841,7 @@ class AgentSession::Impl {
       base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskPriority::USER_VISIBLE});
   std::string provider_, endpoint_, model_, key_, prompt_, run_, review_id_, body_;
+  std::string oauth_account_, google_project_;
   base::WeakPtrFactory<Impl> weak_factory_{this};
 };
 
@@ -804,7 +878,7 @@ void AgentSession::Prepare(std::vector<content::WeakDocumentPtr> documents,
                            const std::string& prompt,
                            mojom::TabOverview::PrepareAgentCallback callback) {
   impl_->Prepare(std::move(documents), provider, endpoint, model, api_key, use_saved_key, prompt,
-                 {}, false, std::move(callback));
+                 {}, false, {}, {}, std::move(callback));
 }
 void AgentSession::PrepareWithHistory(
     std::vector<content::WeakDocumentPtr> documents,
@@ -816,9 +890,11 @@ void AgentSession::PrepareWithHistory(
     const std::string& prompt,
     std::vector<ConversationTurn> history,
     bool redact_pii,
+    const std::string& oauth_account,
+    const std::string& google_project,
     mojom::TabOverview::PrepareAgentCallback callback) {
   impl_->Prepare(std::move(documents), provider, endpoint, model, api_key, use_saved_key, prompt,
-                 std::move(history), redact_pii, std::move(callback));
+                 std::move(history), redact_pii, oauth_account, google_project, std::move(callback));
 }
 void AgentSession::Approve(const std::string& review_id,
                            mojom::TabOverview::ApproveAgentCallback callback) {

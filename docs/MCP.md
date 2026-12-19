@@ -11,7 +11,7 @@ See [antigravity_sdk_client.py](../darkwolf/mcp-bridge/examples/antigravity_sdk_
 for an example connecting a Google Antigravity Python SDK agent with a
 deny-by-default safety policy.
 
-1. Open **WOLF-AI Companion**, select two tabs, and choose **Pair external agent**.
+1. Open **Darkwolf Agent**, select two tabs as context, and choose **Pair MCP (Antigravity)**.
 2. Select the private pairing details and copy them into your local MCP client's
    environment variable `DARKWOLF_MCP_PAIRING` for the helper process.
 3. Configure the client to launch `darkwolf-mcp.exe` using stdio. The exact
@@ -28,7 +28,7 @@ The helper needs no browser profile or provider key.
 
 ## Google Antigravity
 
-1. In Darkwolf, select two tabs and choose **Pair external agent**.
+1. In Darkwolf, select two tabs as context and choose **Pair MCP (Antigravity)**.
 2. Choose **Set up Google Antigravity**, then **Select configuration**.
 3. In Antigravity, open **MCP Servers**, choose **Manage MCP Servers** and
    **View raw config**. Merge the generated `darkwolf` entry into `mcpServers`.

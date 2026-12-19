@@ -10,6 +10,7 @@ rust_static_library("providers") {
     "src/gemini.rs",
     "src/lib.rs",
     "src/openai.rs",
+    "src/responses.rs",
     "src/stream.rs",
   ]
   deps = [ "//third_party/rust/serde_json/v1:lib" ]
