@@ -1,15 +1,20 @@
 #include "darkwolf/browser/native_agent_panel.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
 #include "base/files/file_path.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
@@ -20,9 +25,11 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_accessibility_state.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/scoped_accessibility_mode.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
@@ -32,10 +39,15 @@
 #include "darkwolf/browser/agent_session.h"
 #include "darkwolf/browser/agent_oauth.h"
 #include "darkwolf/browser/chatgpt_models.h"
+#include "darkwolf/browser/feature_flags.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "ui/color/color_id.h"
 #include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/accessibility/ax_action_data.h"
+#include "ui/accessibility/ax_mode.h"
+#include "ui/accessibility/ax_node.h"
+#include "ui/accessibility/ax_tree_manager.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/font_list.h"
 #include "ui/base/models/combobox_model.h"
@@ -57,6 +69,7 @@
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -194,6 +207,17 @@ std::string Text(views::Textfield* field) {
   return std::string(base::TrimWhitespaceASCII(text, base::TRIM_ALL));
 }
 
+// Reject invisible controls and directional overrides in action review fields.
+bool IsReviewTextSafe(std::string_view text) {
+  if (!base::IsStringUTF8(text)) return false;
+  for (char16_t c : base::UTF8ToUTF16(text)) {
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x00ad || c == 0x061c ||
+        (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+        (c >= 0x2060 && c <= 0x206f) || c == 0xfeff) return false;
+  }
+  return true;
+}
+
 // All interaction stays in browser-owned Views. The session independently
 // revalidates the exact documents and active window before every operation.
 class NativeAgentPanel : public views::View {
@@ -319,6 +343,12 @@ class NativeAgentPanel : public views::View {
         u"Redact detected PII/secrets before sending"));
     redact_pii_->SetEnabledTextColors(kText);
     redact_pii_->SetChecked(true);
+    if (base::FeatureList::IsEnabled(kAgentActions)) {
+      allow_actions_ = config_->AddChildView(std::make_unique<views::Checkbox>(
+          u"Allow action proposals for selected pages"));
+      allow_actions_->SetEnabledTextColors(kText);
+      allow_actions_->SetChecked(false);
+    }
     config_->AddChildView(MakeButton(
         base::BindRepeating(&NativeAgentPanel::Prepare, base::Unretained(this)),
         u"Prepare review", true));
@@ -382,6 +412,38 @@ class NativeAgentPanel : public views::View {
     result_->SetReadOnly(true);
     result_->SetAccessibleName(u"Agent response");
     result_->SetPreferredSize(gfx::Size(280, 190));
+    if (base::FeatureList::IsEnabled(kAgentCitations)) {
+      source_box_ = root->AddChildView(std::make_unique<views::View>());
+      source_box_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+      source_box_->AddChildView(MakeLabel(u"Sources for this response"));
+      source_combo_ = source_box_->AddChildView(MakeCombo());
+      source_combo_->SetTooltipTextAndAccessibleName(u"Response source");
+      source_combo_->SetCallback(base::BindRepeating(
+          &NativeAgentPanel::UpdateSourcePreview, base::Unretained(this)));
+      source_preview_ = source_box_->AddChildView(MakeTextArea());
+      source_preview_->SetReadOnly(true);
+      source_preview_->SetAccessibleName(u"Reviewed source excerpt");
+      source_preview_->SetPreferredSize(gfx::Size(280, 95));
+      source_box_->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::OpenSource, base::Unretained(this)), u"Go to source passage"));
+      source_box_->SetVisible(false);
+    }
+    if (base::FeatureList::IsEnabled(kAgentActions)) {
+      action_box_ = root->AddChildView(std::make_unique<views::View>());
+      action_box_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+      action_box_->AddChildView(MakeLabel(u"Review proposed action"));
+      action_review_ = action_box_->AddChildView(MakeTextArea());
+      action_review_->SetReadOnly(true);
+      action_review_->SetAccessibleName(u"Proposed action details");
+      action_review_->SetPreferredSize(gfx::Size(280, 95));
+      action_box_->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::ExecuteAction, base::Unretained(this)), u"Approve and perform once", true));
+      action_box_->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::DeclineAction, base::Unretained(this)), u"Reject action"));
+      action_box_->SetVisible(false);
+    }
     link_ = root->AddChildView(MakeTextArea());
     link_->SetReadOnly(true);
     link_->SetAccessibleName(u"Proposed destination");
@@ -396,6 +458,31 @@ class NativeAgentPanel : public views::View {
     new_request_ = root->AddChildView(MakeButton(
         base::BindRepeating(&NativeAgentPanel::NewRequest, base::Unretained(this)),
         u"New request"));
+    if (base::FeatureList::IsEnabled(kAgentActivity)) {
+      root->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::ToggleActivity, base::Unretained(this)), u"Activity and permissions"));
+      activity_box_ = root->AddChildView(std::make_unique<views::View>());
+      activity_box_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+      activity_text_ = activity_box_->AddChildView(MakeTextArea());
+      activity_text_->SetReadOnly(true);
+      activity_text_->SetAccessibleName(u"Agent activity and permissions");
+      activity_text_->SetPreferredSize(gfx::Size(280, 140));
+      activity_box_->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::RevokePermission, base::Unretained(this)), u"Revoke pending permission"));
+      activity_box_->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::ClearActivity, base::Unretained(this)), u"Clear activity log"));
+      activity_box_->SetVisible(false);
+    }
+    if (base::FeatureList::IsEnabled(kUsageDashboard)) {
+      root->AddChildView(MakeButton(base::BindRepeating(
+          &NativeAgentPanel::ToggleUsage, base::Unretained(this)), u"Usage dashboard"));
+      usage_text_ = root->AddChildView(MakeTextArea());
+      usage_text_->SetReadOnly(true);
+      usage_text_->SetAccessibleName(u"Agent usage dashboard");
+      usage_text_->SetPreferredSize(gfx::Size(280, 80));
+      usage_text_->SetVisible(false);
+    }
     review_->SetVisible(false);
     cancel_->SetVisible(false);
     result_->SetVisible(false);
@@ -412,12 +499,14 @@ class NativeAgentPanel : public views::View {
     mcp_timer_.Stop();
     pairing_.Stop();
     session_.Stop();
+    ClearSources();
     for (auto& turn : history_) AgentCredentials::Clear(turn.content);
     history_.clear();
     AgentCredentials::Clear(pending_prompt_);
   }
 
   void Suspend() {
+    ResetAction();
     const auto state = session_.GetStatus()->state;
     if (state == "preparing" || state == "review" || state == "running") {
       Cancel();
@@ -940,6 +1029,23 @@ class NativeAgentPanel : public views::View {
     std::vector<content::WeakDocumentPtr> selected;
     if (a) selected.push_back(documents_[a - 1]);
     if (b) selected.push_back(documents_[b - 1]);
+    ResetAction();
+    ClearSources();
+    for (const auto& document : selected) {
+      auto* frame = document.AsRenderFrameHostIfValid();
+      auto* contents = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+      if (!frame || !contents) {
+        status_->SetText(u"A selected page is no longer available. Refresh tabs.");
+        return;
+      }
+      sources_.push_back({document, frame->GetLastCommittedURL(), contents->GetTitle(), {}, {}});
+    }
+    pending_actions_ = allow_actions_ && allow_actions_->GetChecked() &&
+                       base::FeatureList::IsEnabled(kAgentActions) && !selected.empty();
+    request_counted_ = false;
+    request_provider_ = Provider();
+    request_model_ = SelectedModel();
+    LogEvent(u"Prepared request with " + base::NumberToString16(selected.size()) + u" selected pages.");
     auto key = base::UTF16ToUTF8(key_->GetText());
     auto prompt = base::UTF16ToUTF8(prompt_->GetText());
     std::vector<ConversationTurn> history;
@@ -960,7 +1066,7 @@ class NativeAgentPanel : public views::View {
     status_->SetText(u"Preparing the request for review…");
     session_.PrepareWithHistory(
         std::move(selected), Provider(), Endpoint(), SelectedModel(), key,
-        saved_->GetChecked(), prompt, std::move(history), redact_pii_->GetChecked(),
+        saved_->GetChecked(), prompt, std::move(history), redact_pii_->GetChecked(), pending_actions_,
         oauth_account_, google_project_,
         base::BindOnce(&NativeAgentPanel::Prepared, weak_factory_.GetWeakPtr()));
     AgentCredentials::Clear(key);
@@ -973,6 +1079,10 @@ class NativeAgentPanel : public views::View {
     if (!ok) {
       Finish(error.empty() ? u"Unable to prepare the request." : base::UTF8ToUTF16(error));
       return;
+    }
+    const auto& pages = session_.GetReviewedPages();
+    if (base::FeatureList::IsEnabled(kAgentCitations) && pages.size() == sources_.size()) {
+      for (size_t i = 0; i < pages.size(); ++i) sources_[i].excerpt = pages[i];
     }
     review_id_ = id;
     destination_->SetText(u"Destination\n" + base::UTF8ToUTF16(Endpoint()) +
@@ -1009,13 +1119,409 @@ class NativeAgentPanel : public views::View {
     }
   }
 
+  struct Source {
+    content::WeakDocumentPtr document;
+    GURL url;
+    std::u16string title;
+    std::string excerpt;
+    std::string quote;
+  };
+
+  struct ProposedAction {
+    size_t source = 0;
+    std::string operation;
+    std::string target;
+    std::string value;
+    int node_id = 0;
+    ax::mojom::Role node_role = ax::mojom::Role::kUnknown;
+    std::string node_url;
+  };
+
+  bool SourceValid(size_t index) const {
+    return window_ && index < sources_.size() &&
+        AreWindowAgentDocumentsValid(*window_, nullptr, {sources_[index].document},
+                                     {sources_[index].url});
+  }
+
+  void ClearSources() {
+    for (auto& source : sources_) {
+      AgentCredentials::Clear(source.excerpt);
+      AgentCredentials::Clear(source.quote);
+    }
+    sources_.clear();
+    if (source_preview_) source_preview_->SetText(u"");
+  }
+
+  void OfferSources(const std::string& output) {
+    if (!source_box_ || !base::FeatureList::IsEnabled(kAgentCitations) || sources_.empty()) return;
+    std::vector<std::u16string> labels;
+    for (size_t i = 0; i < sources_.size(); ++i) {
+      // A quote is usable for in-page navigation only if it occurs verbatim in
+      // the reviewed, redacted source text. Unsupported citations stay visible
+      // as page excerpts without claiming a verified passage.
+      const std::string marker = "[" + std::to_string(i + 1) + "]";
+      size_t pos = 0;
+      while ((pos = output.find(marker, pos)) != std::string::npos) {
+        pos += marker.size();
+        size_t begin = output.find_first_not_of(" \t", pos);
+        if (begin == std::string::npos || output[begin] != '"') continue;
+        size_t end = output.find('"', begin + 1);
+        if (end == std::string::npos || end - begin < 5 || end - begin > 201) continue;
+        auto quote = output.substr(begin + 1, end - begin - 1);
+        if (sources_[i].excerpt.find(quote) != std::string::npos) {
+          sources_[i].quote = std::move(quote);
+          break;
+        }
+      }
+      labels.push_back(u"[" + base::NumberToString16(i + 1) + u"] " + sources_[i].title +
+          u" — " + base::UTF8ToUTF16(url::Origin::Create(sources_[i].url).Serialize()));
+    }
+    source_combo_->SetOwnedModel(Strings(std::move(labels)));
+    source_combo_->SetSelectedIndex(0);
+    UpdateSourcePreview();
+    source_box_->SetVisible(true);
+  }
+
+  void UpdateSourcePreview() {
+    if (!source_preview_ || !source_combo_) return;
+    size_t index = source_combo_->GetSelectedIndex().value_or(sources_.size());
+    if (index >= sources_.size()) {
+      source_preview_->SetText(u"");
+      return;
+    }
+    const auto& source = sources_[index];
+    if (!source.quote.empty()) {
+      source_preview_->SetText(u"Matched quotation\n" + base::UTF8ToUTF16(source.quote));
+    } else {
+      source_preview_->SetText(u"Reviewed page excerpt (no matching quotation)\n" +
+                               base::UTF8ToUTF16(source.excerpt.substr(0, 500)));
+    }
+  }
+
+  void OpenSource() {
+    size_t index = source_combo_->GetSelectedIndex().value_or(sources_.size());
+    if (!SourceValid(index)) {
+      status_->SetText(u"This source has closed or changed.");
+      return;
+    }
+    auto* contents = content::WebContents::FromRenderFrameHost(
+        sources_[index].document.AsRenderFrameHostIfValid());
+    auto* strip = window_->GetTabStripModel();
+    int tab = strip && contents ? strip->GetIndexOfWebContents(contents) : -1;
+    if (tab >= 0) {
+      strip->ActivateTabAt(tab);
+      if (!sources_[index].quote.empty() && SourceValid(index)) {
+        auto options = blink::mojom::FindOptions::New();
+        contents->Find(base::UTF8ToUTF16(sources_[index].quote), std::move(options),
+                       true, [](int) {});
+      }
+    }
+  }
+
+  void LogEvent(std::u16string event) {
+    if (!base::FeatureList::IsEnabled(kAgentActivity)) return;
+    if (activity_.size() == 100) activity_.erase(activity_.begin());
+    activity_.push_back(std::move(event));
+    UpdateActivity();
+  }
+
+  void UpdateActivity() {
+    if (!activity_text_) return;
+    std::u16string text = u"Permissions are limited to the selected documents for each request.\n";
+    if (!sources_.empty()) {
+      text += u"Last selected pages\n";
+      for (const auto& source : sources_) {
+        text += base::UTF8ToUTF16(url::Origin::Create(source.url).Serialize()) + u"\n";
+      }
+    }
+    if (proposed_action_) text += u"One action is awaiting approval.\n";
+    text += u"\nRecent activity\n";
+    for (const auto& event : activity_) text += event + u"\n";
+    activity_text_->SetText(text);
+  }
+
+  void ToggleActivity() {
+    if (!activity_box_) return;
+    UpdateActivity();
+    activity_box_->SetVisible(!activity_box_->GetVisible());
+  }
+
+  void RevokePermission() {
+    ResetAction();
+    Cancel();
+    LogEvent(u"Pending permission revoked.");
+    status_->SetText(u"Pending request and action permissions revoked.");
+  }
+
+  void ClearActivity() {
+    activity_.clear();
+    UpdateActivity();
+  }
+
+  void RecordUsage() {
+    if (!base::FeatureList::IsEnabled(kUsageDashboard) || !request_counted_) return;
+    const AgentUsage usage = session_.GetUsage();
+    auto& totals = usage_by_model_[{request_provider_, request_model_}];
+    if (usage.input_tokens) {
+      totals.input_tokens += *usage.input_tokens;
+      ++totals.input_reports;
+    }
+    if (usage.output_tokens) {
+      totals.output_tokens += *usage.output_tokens;
+      ++totals.output_reports;
+    }
+    request_counted_ = false;
+    UpdateUsage();
+  }
+
+  void UpdateUsage() {
+    if (!usage_text_) return;
+    std::u16string text = u"Usage this session\n";
+    for (const auto& [key, totals] : usage_by_model_) {
+      text += base::UTF8ToUTF16(key.first + " / " + key.second) + u"\n";
+      text += u"Approved requests: " + base::NumberToString16(totals.requests) + u"\n";
+      text += u"Reported input tokens: " + (totals.input_reports ? base::NumberToString16(totals.input_tokens) : u"Unavailable") + u"\n";
+      text += u"Reported output tokens: " + (totals.output_reports ? base::NumberToString16(totals.output_tokens) : u"Unavailable") + u"\n\n";
+    }
+    text += u"Counts include only reported usage. Cost and quota are unavailable here. Check your provider for billing.";
+    usage_text_->SetText(text);
+  }
+
+  void ToggleUsage() {
+    if (!usage_text_) return;
+    UpdateUsage();
+    usage_text_->SetVisible(!usage_text_->GetVisible());
+  }
+
+  void OfferAction(const std::string& output) {
+    if (!action_box_ || !base::FeatureList::IsEnabled(kAgentActions)) return;
+    constexpr std::string_view start_tag = "<darkwolf_action>";
+    constexpr std::string_view end_tag = "</darkwolf_action>";
+    const size_t start = output.find(start_tag);
+    if (start == std::string::npos || output.find(start_tag, start + start_tag.size()) != std::string::npos) return;
+    const size_t end = output.find(end_tag, start + start_tag.size());
+    if (end == std::string::npos || end - start > 4096 ||
+        !base::TrimWhitespaceASCII(std::string_view(output).substr(end + end_tag.size()),
+                                   base::TRIM_ALL).empty()) return;
+    auto parsed = base::JSONReader::Read(std::string_view(output).substr(
+        start + start_tag.size(), end - start - start_tag.size()), base::JSON_PARSE_RFC);
+    if (!parsed || !parsed->is_dict()) return;
+    const auto& dict = parsed->GetDict();
+    auto page = dict.FindInt("page");
+    const auto* operation = dict.FindString("operation");
+    const auto* target = dict.FindString("target");
+    const auto* value = dict.FindString("value");
+    if (!page || *page < 1 || static_cast<size_t>(*page) > sources_.size() ||
+        !operation || !target || target->empty() || target->size() > 2048 ||
+        !IsReviewTextSafe(*target) || (value && !IsReviewTextSafe(*value)) ||
+        (*operation != "click" && *operation != "type" && *operation != "navigate") ||
+        (*operation == "type" && (!value || value->empty() || value->size() > 1000)) ||
+        (*operation != "type" && value)) return;
+    std::string reviewed_target = *target;
+    if (*operation == "navigate") {
+      const GURL destination(*target);
+      if (!destination.is_valid() || !destination.SchemeIs("https") ||
+          destination.has_username() || destination.has_password()) return;
+      reviewed_target = destination.spec();
+    }
+    const size_t index = static_cast<size_t>(*page - 1);
+    if (!SourceValid(index)) return;
+    proposed_action_ = ProposedAction{index, *operation, std::move(reviewed_target),
+                                      value ? *value : "", 0, ax::mojom::Role::kUnknown, {}};
+    if (*operation == "navigate") {
+      ShowActionReview();
+      return;
+    }
+    auto* frame = sources_[index].document.AsRenderFrameHostIfValid();
+    auto* contents = content::WebContents::FromRenderFrameHost(frame);
+    action_mode_ = content::BrowserAccessibilityState::GetInstance()
+        ->CreateScopedModeForWebContents(contents, ui::kAXModeComplete);
+    action_attempts_ = 0;
+    ResolveAction();
+  }
+
+  // Resolve against the live main-frame tree, whose IDs can be used for an
+  // accessibility action. Snapshot IDs are remapped when trees are combined.
+  ui::AXNode* FindActionNode(const ProposedAction& action) const {
+    if (!SourceValid(action.source)) return nullptr;
+    auto* frame = sources_[action.source].document.AsRenderFrameHostIfValid();
+    auto* manager = ui::AXTreeManager::FromID(frame->GetAXTreeID());
+    if (!manager || !manager->GetRoot()) return nullptr;
+    std::vector<ui::AXNode*> stack = {manager->GetRoot()};
+    ui::AXNode* match = nullptr;
+    size_t visited = 0;
+    while (!stack.empty() && visited++ < 10000) {
+      auto* node = stack.back();
+      stack.pop_back();
+      const auto& data = node->data();
+      if (data.IsInvisible()) continue;
+      const bool role_matches = action.operation == "click"
+          ? (data.role == ax::mojom::Role::kButton || data.role == ax::mojom::Role::kLink)
+          : data.role == ax::mojom::Role::kTextField;
+      if (role_matches && !data.IsInvisibleOrIgnored() && !data.IsPasswordField() &&
+          data.GetRestriction() == ax::mojom::Restriction::kNone &&
+          node->GetNameUTF8() == action.target) {
+        if (match) return nullptr;
+        match = node;
+      }
+      for (const auto& child : node->GetAllChildren()) stack.push_back(child.get());
+    }
+    return stack.empty() ? match : nullptr;
+  }
+
+  bool NodeMatchesAction(const ui::AXNode* node, const ProposedAction& action) const {
+    return node && node->id() == action.node_id && node->data().role == action.node_role &&
+           node->data().GetStringAttribute(ax::mojom::StringAttribute::kUrl) == action.node_url;
+  }
+
+  void ResolveAction() {
+    if (!proposed_action_ || !SourceValid(proposed_action_->source)) {
+      ResetAction();
+      return;
+    }
+    if (auto* node = FindActionNode(*proposed_action_)) {
+      proposed_action_->node_id = node->id();
+      proposed_action_->node_role = node->data().role;
+      proposed_action_->node_url = node->data().GetStringAttribute(ax::mojom::StringAttribute::kUrl);
+      if (!proposed_action_->node_url.empty()) {
+        const GURL url(proposed_action_->node_url);
+        if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() || url.has_password()) {
+          ResetAction();
+          status_->SetText(u"This control has an unsupported destination. No action was performed.");
+          return;
+        }
+      }
+      ShowActionReview();
+      return;
+    }
+    if (++action_attempts_ < 10) {
+      action_timer_.Start(FROM_HERE, base::Milliseconds(200), this,
+                          &NativeAgentPanel::ResolveAction);
+      return;
+    }
+    ResetAction();
+    status_->SetText(u"The proposed control could not be uniquely identified. No action was performed.");
+  }
+
+  void ShowActionReview() {
+    if (!proposed_action_) return;
+    const auto& action = *proposed_action_;
+    std::string details = "Page: " + sources_[action.source].url.spec() + "\nOperation: " +
+        action.operation + "\nTarget: " + action.target;
+    if (action.operation == "type") details += "\nText: " + action.value;
+    if (action.operation == "click" && !action.node_url.empty()) {
+      details += "\nLink destination: " + GURL(action.node_url).spec();
+    }
+    if (action.operation == "click") {
+      details += "\nWarning: clicking may submit a form, navigate, or change data on the site.";
+    }
+    details += "\nThis action will be performed once if approved.";
+    action_review_->SetText(base::UTF8ToUTF16(details));
+    action_box_->SetVisible(true);
+    UpdateActivity();
+    LogEvent(u"Action proposal awaiting review.");
+  }
+
+  void ExecuteAction() {
+    if (!proposed_action_ || !pending_actions_ || !base::FeatureList::IsEnabled(kAgentActions)) return;
+    const auto action = *proposed_action_;
+    if (!SourceValid(action.source)) {
+      ResetAction();
+      status_->SetText(u"The source changed. Action canceled.");
+      return;
+    }
+    auto* frame = sources_[action.source].document.AsRenderFrameHostIfValid();
+    auto* contents = content::WebContents::FromRenderFrameHost(frame);
+    auto* strip = window_->GetTabStripModel();
+    const int tab = strip && contents ? strip->GetIndexOfWebContents(contents) : -1;
+    if (tab < 0) {
+      ResetAction();
+      status_->SetText(u"The source closed. Action canceled.");
+      return;
+    }
+    if (action.operation != "navigate") {
+      auto* node = FindActionNode(action);
+      if (!NodeMatchesAction(node, action)) {
+        ResetAction();
+        status_->SetText(u"The control changed. Action canceled.");
+        return;
+      }
+    }
+    strip->ActivateTabAt(tab);
+    if (!SourceValid(action.source)) {
+      ResetAction();
+      status_->SetText(u"The source changed. Action canceled.");
+      return;
+    }
+    if (action.operation == "navigate") {
+      GURL destination(action.target);
+      if (!destination.is_valid() || !destination.SchemeIs("https") ||
+          destination.has_username() || destination.has_password()) {
+        ResetAction();
+        return;
+      }
+      content::NavigationController::LoadURLParams params(destination);
+      params.transition_type = ui::PAGE_TRANSITION_TYPED;
+      contents->GetController().LoadURLWithParams(params);
+    } else {
+      auto* node = FindActionNode(action);
+      if (!NodeMatchesAction(node, action)) {
+        ResetAction();
+        status_->SetText(u"The control changed. Action canceled.");
+        return;
+      }
+      ui::AXActionData data;
+      data.target_tree_id = frame->GetAXTreeID();
+      data.target_node_id = node->id();
+      data.action = action.operation == "click" ? ax::mojom::Action::kDoDefault
+                                                : ax::mojom::Action::kSetValue;
+      if (action.operation == "type") data.value = action.value;
+      frame->AccessibilityPerformAction(data);
+    }
+    proposed_action_.reset();
+    action_box_->SetVisible(false);
+    action_review_->SetText(u"");
+    pending_actions_ = false;
+    // Keep accessibility enabled long enough for the renderer to receive the action.
+    action_release_timer_.Start(FROM_HERE, base::Seconds(2), this,
+                                &NativeAgentPanel::ResetAction);
+    LogEvent(u"Approved and dispatched one action.");
+    status_->SetText(u"Approved action sent to the selected tab.");
+  }
+
+  void ResetAction() {
+    action_timer_.Stop();
+    action_release_timer_.Stop();
+    proposed_action_.reset();
+    action_mode_.reset();
+    pending_actions_ = false;
+    if (action_box_) action_box_->SetVisible(false);
+    if (action_review_) action_review_->SetText(u"");
+    UpdateActivity();
+  }
+
+  void DeclineAction() {
+    ResetAction();
+    LogEvent(u"Action proposal rejected.");
+    status_->SetText(u"Action rejected.");
+  }
+
   void OnSessionStatus(const mojom::AgentStatus& status) {
     if (status.state == "running") {
+      if (!request_counted_) {
+        request_counted_ = true;
+        if (base::FeatureList::IsEnabled(kUsageDashboard)) {
+          ++usage_by_model_[{request_provider_, request_model_}].requests;
+        }
+        LogEvent(u"Approved provider request.");
+      }
       result_->SetVisible(true);
       result_->SetText(base::UTF8ToUTF16(status.output));
       return;
     }
     if (status.state == "completed") {
+      RecordUsage();
+      LogEvent(u"Provider response completed.");
       if (history_.size() >= 12) {
         history_.erase(history_.begin(), history_.begin() + 2);
       }
@@ -1026,9 +1532,13 @@ class NativeAgentPanel : public views::View {
       result_->SetText(base::UTF8ToUTF16(status.output));
       result_->SetVisible(true);
       OfferLinks(status.output);
+      OfferSources(status.output);
       Finish(u"Request completed.", false);
+      if (pending_actions_) OfferAction(status.output);
       new_request_->SetVisible(true);
     } else if (status.state == "failed" || status.state == "stale") {
+      RecordUsage();
+      LogEvent(u"Request stopped.");
       Finish(status.error.empty() ? u"The request stopped." : base::UTF8ToUTF16(status.error));
     }
   }
@@ -1095,6 +1605,9 @@ class NativeAgentPanel : public views::View {
   }
 
   void NewRequest() {
+    ResetAction();
+    ClearSources();
+    if (source_box_) source_box_->SetVisible(false);
     config_->SetVisible(true);
     prompt_->SetText(u"");
     result_->SetText(u"");
@@ -1121,7 +1634,14 @@ class NativeAgentPanel : public views::View {
   }
 
   void Cancel() {
+    RecordUsage();
+    ResetAction();
+    ClearSources();
+    if (source_box_) source_box_->SetVisible(false);
+    LogEvent(u"Request canceled.");
     weak_factory_.InvalidateWeakPtrs();
+    session_.SetStatusCallback(base::BindRepeating(
+        &NativeAgentPanel::OnSessionStatus, weak_factory_.GetWeakPtr()));
     session_.Stop();
     Finish(u"Request canceled.");
   }
@@ -1157,6 +1677,7 @@ class NativeAgentPanel : public views::View {
   raw_ptr<views::Checkbox> saved_ = nullptr;
   raw_ptr<views::Checkbox> continue_ = nullptr;
   raw_ptr<views::Checkbox> redact_pii_ = nullptr;
+  raw_ptr<views::Checkbox> allow_actions_ = nullptr;
   raw_ptr<views::Label> endpoint_label_ = nullptr;
   raw_ptr<views::Textarea> prompt_ = nullptr;
   raw_ptr<views::MdTextButton> mcp_pair_btn_ = nullptr;
@@ -1172,6 +1693,33 @@ class NativeAgentPanel : public views::View {
   raw_ptr<views::MdTextButton> open_link_ = nullptr;
   raw_ptr<views::MdTextButton> new_request_ = nullptr;
   raw_ptr<views::MdTextButton> cancel_ = nullptr;
+  raw_ptr<views::View> source_box_ = nullptr;
+  raw_ptr<views::Combobox> source_combo_ = nullptr;
+  raw_ptr<views::Textarea> source_preview_ = nullptr;
+  raw_ptr<views::View> action_box_ = nullptr;
+  raw_ptr<views::Textarea> action_review_ = nullptr;
+  raw_ptr<views::View> activity_box_ = nullptr;
+  raw_ptr<views::Textarea> activity_text_ = nullptr;
+  raw_ptr<views::Textarea> usage_text_ = nullptr;
+  std::vector<Source> sources_;
+  std::optional<ProposedAction> proposed_action_;
+  std::unique_ptr<content::ScopedAccessibilityMode> action_mode_;
+  base::OneShotTimer action_timer_;
+  base::OneShotTimer action_release_timer_;
+  int action_attempts_ = 0;
+  bool pending_actions_ = false;
+  bool request_counted_ = false;
+  struct UsageTotals {
+    int64_t requests = 0;
+    int64_t input_tokens = 0;
+    int64_t output_tokens = 0;
+    int64_t input_reports = 0;
+    int64_t output_reports = 0;
+  };
+  std::map<std::pair<std::string, std::string>, UsageTotals> usage_by_model_;
+  std::string request_provider_;
+  std::string request_model_;
+  std::vector<std::u16string> activity_;
   std::string review_id_;
   std::vector<ConversationTurn> history_;
   std::string pending_prompt_;

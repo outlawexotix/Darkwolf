@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/feature_list.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
@@ -33,6 +34,7 @@
 #include "darkwolf/browser/agent_credentials.h"
 #include "darkwolf/browser/agent_endpoints.h"
 #include "darkwolf/browser/agent_oauth.h"
+#include "darkwolf/browser/feature_flags.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -202,6 +204,9 @@ class AgentSession::Impl {
     status_callback_ = std::move(callback);
   }
 
+  AgentUsage GetUsage() const { return usage_; }
+  const std::vector<std::string>& GetReviewedPages() const { return reviewed_pages_; }
+
   void Prepare(std::vector<content::WeakDocumentPtr> documents,
                const std::string& provider,
                const std::string& endpoint,
@@ -211,10 +216,12 @@ class AgentSession::Impl {
                const std::string& prompt,
                std::vector<ConversationTurn> history,
                bool redact_pii,
+               bool allow_actions,
                const std::string& oauth_account,
                const std::string& google_project,
                mojom::TabOverview::PrepareAgentCallback callback) {
     Stop();
+    usage_ = {};
     if (endpoint.size() > 2048 || history.size() > 24) {
       std::move(callback).Run(false, "", "", "The provider endpoint is too long.");
       return;
@@ -253,6 +260,7 @@ class AgentSession::Impl {
     prompt_ = prompt;
     history_ = std::move(history);
     redact_pii_ = redact_pii;
+    allow_actions_ = allow_actions && base::FeatureList::IsEnabled(kAgentActions);
     run_ = base::ToLowerASCII(base::UnguessableToken::Create().ToString());
     review_id_ = base::UnguessableToken::Create().ToString();
     status_ = mojom::AgentStatus::New("preparing", provider_, endpoint_, "", "");
@@ -532,6 +540,8 @@ class AgentSession::Impl {
       return;
     }
     std::string text;
+    std::string controls;
+    size_t control_count = 0;
     std::map<ui::AXNodeID, const ui::AXNodeData*> nodes;
     for (const auto& node : update.nodes) nodes.emplace(node.id, &node);
     std::vector<ui::AXNodeID> stack = {update.root_id};
@@ -542,6 +552,17 @@ class AgentSession::Impl {
       auto found = nodes.find(id);
       if (found == nodes.end() || !visited.insert(id).second) continue;
       const auto& node = *found->second;
+      if (allow_actions_ && control_count < 80 && !node.IsInvisibleOrIgnored() &&
+          !node.IsPasswordField() && node.GetRestriction() == ax::mojom::Restriction::kNone) {
+        const char* kind = node.role == ax::mojom::Role::kButton ? "button" :
+                           node.role == ax::mojom::Role::kLink ? "link" :
+                           node.role == ax::mojom::Role::kTextField ? "text field" : nullptr;
+        const auto& name = node.GetStringAttribute(ax::mojom::StringAttribute::kName);
+        if (kind && !name.empty() && name.size() <= 160 && controls.size() + name.size() < 4096) {
+          if (control_count++ == 0) controls.append("\nAvailable controls:\n");
+          controls.append(kind).append(": ").append(name).append("\n");
+        }
+      }
       // Never include a text field or its descendants, including passwords
       // and contenteditable elements. Only visible static text is exported.
       if (node.IsTextField() || node.IsPasswordField() ||
@@ -556,6 +577,8 @@ class AgentSession::Impl {
       }
       stack.insert(stack.end(), node.child_ids.rbegin(), node.child_ids.rend());
     }
+    // Traversal skips editable descendants, so their values never become controls.
+    text.append(controls);
     if (text.empty()) {
       Fail("A selected page has no readable text.");
       return;
@@ -590,6 +613,7 @@ class AgentSession::Impl {
       std::string extracted = redact_pii_
           ? std::string(agent::redact_pii(page_text_[i]))
           : page_text_[i];
+      reviewed_pages_.push_back(redact_pii_ ? std::string(agent::redact_pii(extracted)) : extracted);
       input += "\n\n<untrusted_web_page source=\"" + std::to_string(i + 1) +
                "\" origin=\"" + frame->GetLastCommittedOrigin().Serialize() +
                "\">\n" + extracted + "\n</untrusted_web_page>";
@@ -620,7 +644,30 @@ class AgentSession::Impl {
     std::string messages_json = base::WriteJson(messages).value_or("");
     const std::string codec = provider_ == "gemini-oauth" ? "gemini" :
         (provider_ == "gemini" || provider_ == "anthropic" || provider_ == "chatgpt-subscription" ? provider_ : "openai");
-    body_ = std::string(agent::encode_conversation(codec, model_, kAgentSystemPrompt, messages_json));
+    std::string system = kAgentSystemPrompt;
+    if (!documents_.empty() && base::FeatureList::IsEnabled(kAgentCitations)) {
+      system += " Cite supporting pages using [1] or [2], matching the source numbers. "
+                "Immediately after each citation include a short verbatim supporting quote in double quotes. "
+                "Only cite pages that support the claim.";
+    }
+    if (allow_actions_) {
+      system += " You may propose at most one action on a selected page when the user requests it. "
+                "End your response with <darkwolf_action> followed by a JSON object and "
+                "</darkwolf_action>. The object has operation (click, type, or navigate), "
+                "page (source number), target (exact accessible control name for click/type, "
+                "or absolute HTTPS URL for navigate), and value (only for type). "
+                "Never claim the action was performed. The user will review it.";
+    }
+    body_ = std::string(agent::encode_conversation(codec, model_, system, messages_json));
+    if (provider_ == "openai" && base::FeatureList::IsEnabled(kUsageDashboard)) {
+      auto body = base::JSONReader::Read(body_, base::JSON_PARSE_RFC);
+      if (body && body->is_dict()) {
+        base::DictValue options;
+        options.Set("include_usage", true);
+        body->GetDict().Set("stream_options", std::move(options));
+        body_ = base::WriteJson(*body).value_or("");
+      }
+    }
     EraseSecret(messages_json);
     EraseSecret(input);
     if (body_.empty()) {
@@ -670,6 +717,45 @@ class AgentSession::Impl {
     raw_ptr<Impl> owner_;
   };
 
+  void ReadUsage(std::string_view chunk) {
+    if (!base::FeatureList::IsEnabled(kUsageDashboard)) return;
+    // SSE data lines can span network chunks. Keep the buffer bounded by the
+    // same response limit used for the decoder.
+    stream_line_.append(chunk);
+    size_t consumed = 0;
+    while (true) {
+      size_t end = stream_line_.find('\n', consumed);
+      if (end == std::string::npos) break;
+      std::string_view line =
+          std::string_view(stream_line_).substr(consumed, end - consumed);
+      consumed = end + 1;
+      if (!line.starts_with("data:")) continue;
+      line.remove_prefix(5);
+      while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+      auto value = base::JSONReader::Read(line, base::JSON_PARSE_RFC);
+      if (!value || !value->is_dict()) continue;
+      const auto& root = value->GetDict();
+      const base::DictValue* usage = root.FindDict("usage");
+      if (!usage) usage = root.FindDict("usageMetadata");
+      if (!usage) {
+        const auto* response = root.FindDict("response");
+        if (!response) response = root.FindDict("message");
+        if (response) usage = response->FindDict("usage");
+      }
+      if (!usage) continue;
+      auto input = usage->FindInt("input_tokens");
+      if (!input) input = usage->FindInt("prompt_tokens");
+      if (!input) input = usage->FindInt("promptTokenCount");
+      auto output = usage->FindInt("output_tokens");
+      if (!output) output = usage->FindInt("completion_tokens");
+      if (!output) output = usage->FindInt("candidatesTokenCount");
+      if (input && *input >= 0) usage_.input_tokens = *input;
+      if (output && *output >= 0) usage_.output_tokens = *output;
+    }
+    stream_line_.erase(0, consumed);
+  }
+
   void OnStreamChunk(std::string_view chunk, base::OnceClosure resume) {
     CheckDocuments();
     if (!status_ || status_->state != "running" || !stream_decoder_) return;
@@ -682,6 +768,7 @@ class AgentSession::Impl {
       Fail("The provider response exceeded the maximum size limit.");
       return;
     }
+    ReadUsage(chunk);
     auto slice = rust::Slice<const uint8_t>(
         reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size());
     std::string delta = std::string((**stream_decoder_).push(slice));
@@ -785,6 +872,7 @@ class AgentSession::Impl {
       stream_decoder_.reset();
     }
     stream_bytes_received_ = 0;
+    EraseSecret(stream_line_);
     coordinator_.reset();
     if (send_action_) {
       if (auto* tool = send_action_->FindDict("tool")) {
@@ -797,9 +885,12 @@ class AgentSession::Impl {
     pages_.clear();
     for (auto& text : page_text_) EraseSecret(text);
     page_text_.clear();
+    for (auto& text : reviewed_pages_) EraseSecret(text);
+    reviewed_pages_.clear();
     for (auto& turn : history_) EraseSecret(turn.content);
     history_.clear();
     redact_pii_ = false;
+    allow_actions_ = false;
     scope_.clear();
     EraseSecret(key_);
     EraseSecret(body_);
@@ -826,14 +917,18 @@ class AgentSession::Impl {
   std::vector<GURL> document_urls_;
   std::vector<base::DictValue> pages_;
   std::vector<std::string> page_text_;
+  std::vector<std::string> reviewed_pages_;
   std::vector<ConversationTurn> history_;
   bool redact_pii_ = false;
+  bool allow_actions_ = false;
   base::DictValue scope_;
   std::optional<base::DictValue> send_action_;
   std::optional<rust::Box<agent::AgentCoordinator>> coordinator_;
   std::optional<rust::Box<agent::StreamDecoder>> stream_decoder_;
   std::unique_ptr<StreamConsumer> stream_consumer_;
   size_t stream_bytes_received_ = 0;
+  std::string stream_line_;
+  AgentUsage usage_;
   std::unique_ptr<network::SimpleURLLoader> loader_;
   base::RepeatingTimer timer_;
   base::TimeTicks deadline_;
@@ -878,7 +973,7 @@ void AgentSession::Prepare(std::vector<content::WeakDocumentPtr> documents,
                            const std::string& prompt,
                            mojom::TabOverview::PrepareAgentCallback callback) {
   impl_->Prepare(std::move(documents), provider, endpoint, model, api_key, use_saved_key, prompt,
-                 {}, false, {}, {}, std::move(callback));
+                 {}, false, false, {}, {}, std::move(callback));
 }
 void AgentSession::PrepareWithHistory(
     std::vector<content::WeakDocumentPtr> documents,
@@ -890,11 +985,13 @@ void AgentSession::PrepareWithHistory(
     const std::string& prompt,
     std::vector<ConversationTurn> history,
     bool redact_pii,
+    bool allow_actions,
     const std::string& oauth_account,
     const std::string& google_project,
     mojom::TabOverview::PrepareAgentCallback callback) {
   impl_->Prepare(std::move(documents), provider, endpoint, model, api_key, use_saved_key, prompt,
-                 std::move(history), redact_pii, oauth_account, google_project, std::move(callback));
+                 std::move(history), redact_pii, allow_actions, oauth_account, google_project,
+                 std::move(callback));
 }
 void AgentSession::Approve(const std::string& review_id,
                            mojom::TabOverview::ApproveAgentCallback callback) {
@@ -911,6 +1008,10 @@ void AgentSession::DeleteCredential(
   impl_->DeleteCredential(provider, endpoint, std::move(callback));
 }
 mojom::AgentStatusPtr AgentSession::GetStatus() { return impl_->GetStatus(); }
+AgentUsage AgentSession::GetUsage() const { return impl_->GetUsage(); }
+const std::vector<std::string>& AgentSession::GetReviewedPages() const {
+  return impl_->GetReviewedPages();
+}
 void AgentSession::Stop() { impl_->Stop(); }
 
 }  // namespace darkwolf

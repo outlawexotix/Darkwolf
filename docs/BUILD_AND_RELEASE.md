@@ -69,6 +69,12 @@ Add `--test-orbit` to exercise native orbit selection. Use
 `scripts/smoke-native-history.cjs` to exercise reviewed, redacted conversation
 history with a local streaming provider. Each test requires a new profile.
 
+Run `./scripts/test-darkwolf-native.ps1` for the native workspace, page-diff
+and feature-flag unit tests. Run
+`node scripts/smoke-workspace.cjs chromium/src/out/DarkwolfNinja .work/workspace-smoke`
+with a new run directory to check the native shell with features enabled and
+disabled. Install the WebUI test dependencies with `npm ci --prefix darkwolf/webui`.
+
 ## Update verification
 
 ```powershell
