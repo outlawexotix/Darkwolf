@@ -9,6 +9,20 @@
   --ink:#f0eded;
   --red:#ff646d;
   --red-soft:#ff9a9f;
+  /* Starfield glassmorphic chrome tokens */
+  --glass-bg: rgb(10 14 28 / 55%);
+  --glass-border-idle: rgb(138 180 248 / 20%);
+  --glass-border-rim: rgb(138 180 248 / 22%);
+  --glass-border-hover: rgb(138 180 248 / 50%);
+  --glass-border-focus: rgb(168 204 255 / 72%);
+  --glass-top-highlight: inset 0 1px 0 rgb(255 255 255 / 14%);
+  --glass-top-highlight-hover: inset 0 1px 0 rgb(255 255 255 / 24%);
+  --glass-top-highlight-focus: inset 0 1px 0 rgb(255 255 255 / 28%);
+  --glass-shadow-idle: 0 14px 32px rgb(0 0 0 / 50%);
+  --glass-shadow-hover: 0 0 18px rgb(100 160 255 / 22%), 0 22px 44px rgb(0 0 0 / 65%);
+  --glass-shadow-focus: 0 0 24px rgb(110 170 255 / 32%), 0 24px 48px rgb(0 0 0 / 72%);
+  --glass-ease-transform: 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  --glass-ease-color: 0.22s ease;
   font:14px/1.45 'Segoe UI Variable','Segoe UI',sans-serif;
   background:var(--bg);
   color:var(--ink);
@@ -186,7 +200,8 @@ textarea {
 
 .tab-area { min-height:0;
  position:relative;
- padding:0 3vw; }
+ padding:0 3vw;
+ perspective:1200px; }
 
 .strip-label { display:flex;
  justify-content:space-between;
@@ -288,14 +303,29 @@ textarea {
  flex-direction:column;
  gap:4px;
  overflow:hidden;
-  border:1px solid #53575c;
+  border:1px solid var(--glass-border-idle);
  border-radius:10px;
- background:linear-gradient(145deg,#272c31,#171b1f);
-  box-shadow:0 8px 18px #08090b88, inset 0 1px #ffffff10;
+ background:var(--glass-bg);
+ backdrop-filter:blur(14px) saturate(140%);
+  box-shadow:var(--glass-top-highlight), var(--glass-shadow-idle);
+  transform:translateZ(0);
+  transition:transform var(--glass-ease-transform),
+    border-color var(--glass-ease-color),
+    box-shadow var(--glass-ease-color);
+  will-change:transform, box-shadow;
 }
 
-[aria-selected=true] .face { border-color:var(--red);
- box-shadow:0 0 18px #fa4f5955,inset 0 0 0 1px #ff646d55; }
+#deck [role=option]:hover .face,
+#deck [role=option]:focus-visible .face,
+#hub-card:hover .face,
+#hub-card:focus-visible .face {
+  border-color:var(--glass-border-hover);
+  box-shadow:var(--glass-top-highlight-hover), var(--glass-shadow-hover);
+  transform:translateZ(10px) translateY(-1px);
+}
+
+[aria-selected=true] .face { border-color:var(--glass-border-hover);
+ box-shadow:var(--glass-top-highlight-hover), var(--glass-shadow-hover); }
 
 .face strong,
 .face bdi { display:block;
@@ -366,7 +396,7 @@ textarea {
  min-height:0;
  padding:0 3vw 14px;
  display:grid;
-  perspective:1800px;
+  perspective:1200px;
   grid-template-columns:minmax(175px, .8fr) minmax(0, 2.65fr) minmax(195px, 1fr);
   gap:16px;
  align-items:stretch;
@@ -375,10 +405,14 @@ textarea {
 nav,
 .side-panel,
 .browser-window {
-  background:linear-gradient(145deg,#23282d,#181c20);
-  border:1px solid #40454a;
+  background:var(--glass-bg);
+  backdrop-filter:blur(14px) saturate(140%);
+  border:1px solid var(--glass-border-rim);
  border-radius:15px;
- box-shadow:inset 0 1px #ffffff0a,0 8px 24px #07090b44;
+ box-shadow:var(--glass-top-highlight), var(--glass-shadow-idle);
+ transition:transform var(--glass-ease-transform),
+   border-color var(--glass-ease-color),
+   box-shadow var(--glass-ease-color);
 }
 
 nav { padding:12px;
@@ -440,15 +474,35 @@ main { min-width:0;
  min-height:0;
  display:flex;
  flex-direction:column;
- gap:10px; }
+ gap:10px;
+ perspective:1200px; }
 
 #address-form { display:flex;
  align-items:center;
  gap:7px;
  padding:4px 6px 4px 12px;
- border:1px solid #4a4146;
+ border:1px solid var(--glass-border-idle);
  border-radius:10px;
- background:#212126; }
+ background:var(--glass-bg);
+ backdrop-filter:blur(14px) saturate(140%);
+ box-shadow:var(--glass-top-highlight), var(--glass-shadow-idle);
+ transform:translateZ(0);
+ transition:transform var(--glass-ease-transform),
+   border-color var(--glass-ease-color),
+   box-shadow var(--glass-ease-color);
+ will-change:transform, box-shadow; }
+
+#address-form:hover {
+  border-color:var(--glass-border-hover);
+  box-shadow:var(--glass-top-highlight-hover), var(--glass-shadow-hover);
+  transform:translateZ(10px) translateY(-1px);
+}
+
+#address-form:focus-within {
+  border-color:var(--glass-border-focus);
+  box-shadow:var(--glass-top-highlight-focus), var(--glass-shadow-focus);
+  transform:translateZ(14px) translateY(-1px);
+}
 
 #address-form span { color:var(--red);
  font-size:21px; }
@@ -695,10 +749,11 @@ aside { display:flex;
   max-height:calc(100% - 16px);
  overflow:auto;
  will-change:transform;
-  border:1px solid #40454a;
+  border:1px solid var(--glass-border-rim);
  border-radius:15px;
-  background:linear-gradient(145deg,#23282d,#181c20);
-  box-shadow:inset 0 1px #ffffff0a,0 8px 24px #07090b66;
+  background:var(--glass-bg);
+  backdrop-filter:blur(14px) saturate(140%);
+  box-shadow:var(--glass-top-highlight), var(--glass-shadow-idle);
 }
 
 #layout.floating > nav { width:18%;
@@ -1008,4 +1063,49 @@ nav button { width:auto; }
 #extension-status {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* Container sets the 3D vanishing point for all floating chrome */
+.darkwolf-nav-stage {
+  perspective: 1200px;
+}
+
+/* Base floating pane (shared by tab strip and omnibox) */
+.darkwolf-float-bar {
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--glass-border-idle);
+  box-shadow: var(--glass-top-highlight), var(--glass-shadow-idle);
+  transform: translateZ(0);
+  transition:
+    transform var(--glass-ease-transform),
+    border-color var(--glass-ease-color),
+    box-shadow var(--glass-ease-color);
+  will-change: transform, box-shadow;
+}
+
+/* Hover lift + tighter halo glow */
+.darkwolf-float-bar:hover {
+  transform: translateZ(10px) translateY(-1px);
+  border-color: var(--glass-border-hover);
+  box-shadow: var(--glass-top-highlight-hover), var(--glass-shadow-hover);
+}
+
+/* Active typing / focus state for the omnibox */
+.darkwolf-float-bar:focus-within {
+  transform: translateZ(14px) translateY(-1px);
+  border-color: var(--glass-border-focus);
+  box-shadow: var(--glass-top-highlight-focus), var(--glass-shadow-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .face,
+  nav,
+  .side-panel,
+  .browser-window,
+  #address-form,
+  .darkwolf-float-bar {
+    transition: none;
+    transform: none;
+  }
 }
