@@ -17,8 +17,7 @@ with a separate profile at `%LOCALAPPDATA%\Darkwolf\User Data`. The browser
 can also be started with Chromium command-line arguments. An explicit
 `--user-data-dir` selects another profile.
 
-The native spatial shell is part of the source build. The published 0.1.0
-installer uses the earlier Chromium interface. In the native shell, select
+The native spatial shell opens in normal browser windows. Select
 **Menu → Show standard browser controls** to access the regular toolbar and
 extension actions. Private and guest windows use standard Chromium controls.
 The legacy workspace remains available at `chrome://darkwolf/`.
@@ -52,10 +51,13 @@ The installer includes an optional native messaging example in
 extension. Registration is explicit. The [native host guide](../darkwolf/native-host/README.md)
 also covers building it from source.
 
-## WOLF-AI companion
+## Darkwolf Agent
 
-In the native **Darkwolf Agent** panel, choose OpenAI, Anthropic, Gemini or an
-OpenAI-compatible endpoint. Enter a model, prompt and API key when required.
+In the native **Darkwolf Agent** panel, choose OpenAI, Anthropic, Gemini, an
+OpenAI-compatible endpoint or an account sign-in option. Enter a model, prompt
+and API key when required. See [Agent authentication](AGENT_AUTH.md) for ChatGPT
+subscription and Google OAuth setup. Gemini API usage uses the Google Cloud
+project’s quota and may incur charges.
 Page context is optional. Choose **Prepare review** to inspect the destination
 and request body, then **Send request** to send it. **Cancel** stops an active
 request. Keys can be saved explicitly to Windows Credential Manager for that

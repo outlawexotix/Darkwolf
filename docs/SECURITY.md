@@ -16,10 +16,14 @@ extension permission. The example host exposes only a status probe.
 The native Darkwolf Agent and legacy WOLF-AI companion read bounded static
 text from up to two selected tabs. Extracted page text is isolated inside
 `<untrusted_web_page>` delimiters with a provider-level system instruction so
-third-party page content is treated strictly as untrusted data. Optional
+the model is instructed to treat third-party page content as untrusted data.
+These measures reduce risk but cannot guarantee protection against prompt
+injection. Review requests and results before acting on them. Optional
 pre-send PII/secret redaction (enabled by default in the native panel) scans
 and redacts emails, JWTs, API keys, SSNs, and formatted phone numbers before
-review. It shows the provider destination and exact request body for approval
+review. Detection is best-effort and does not cover every form of sensitive
+information or every credential. Inspect the exact request for missed data.
+It shows the provider destination and exact request body for approval
 before sending, and streams responses fail-closed (discarding incomplete or
 malformed streams). Text fields and editable content are excluded, although
 page text can still contain private information. Review it carefully. The
@@ -36,6 +40,13 @@ provider/endpoint-scoped key in Windows Credential Manager (Gemini keys are
 scoped to `https://generativelanguage.googleapis.com`) or remove it from the
 agent panel. Saved keys are never returned to the WebUI or stored in the
 profile.
+ChatGPT and Google OAuth credentials are stored separately with Windows
+user-scoped DPAPI in the browser profile. Sign-in opens the system browser and
+uses a loopback callback with state and PKCE. ChatGPT identity tokens are
+verified against OpenAI's published keys. Access tokens travel through a
+private helper pipe and are sent only to the fixed provider endpoint. A
+request is rejected if its selected account changes after review. Google
+OAuth uses the configured Cloud project's quota and billing where applicable.
 Requests omit browser cookies and reject redirects. OpenAI-compatible endpoints
 require HTTPS, with HTTP permitted only on literal loopback addresses.
 

@@ -53,6 +53,8 @@ for name in ('chrome.exe','chrome.dll','chrome_elf.dll','resources.pak','icudtl.
     if not (OUT/name).is_file(): raise SystemExit(f'Missing required build output: {name}')
 shutil.copy2(OUT/'Darkwolf.exe',stage/'Darkwolf.exe')
 shutil.copy2(OUT/'darkwolf-updater.exe',stage/'darkwolf-updater.exe')
+shutil.copy2(ROOT/'target/release/darkwolf-chatgpt-auth.exe',stage/'darkwolf-chatgpt-auth.exe')
+shutil.copy2(ROOT/'darkwolf/google-auth/target/release/darkwolf-google-auth.exe',stage/'darkwolf-google-auth.exe')
 shutil.copy2(ROOT/'assets/darkwolf.ico',stage/'darkwolf.ico')
 shutil.copytree(ROOT/'licenses',stage/'licenses')
 shutil.copy2(ROOT/'docs/THIRD_PARTY_NOTICES.md',stage/'THIRD_PARTY_NOTICES.md')

@@ -1,5 +1,5 @@
 // Inspect the native Darkwolf shell in an isolated, headful browser.
-// Usage: node scripts/smoke-spatial.cjs <installation-folder> <new-profile-folder>
+// Usage: node scripts/smoke-spatial.cjs <installation-folder> <new-profile-folder> [--test-orbit]
 // Requires npm ci --prefix darkwolf/webui. The profile is retained for inspection.
 // This exercises browser navigation and the native accessibility tree. Physical
 // pointer gestures, compositor output, and hit testing require a desktop test.
@@ -8,12 +8,13 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {spawn} = require('node:child_process');
+const {spawn, execFileSync} = require('node:child_process');
 const {chromium} = require('../darkwolf/webui/node_modules/playwright-core');
 
-const [appArg, profileArg] = process.argv.slice(2);
-if (process.platform !== 'win32' || !appArg || !profileArg) {
-  throw Error('Run on Windows with an installation folder and a new profile folder.');
+const [appArg, profileArg, orbitArg, ...extraArgs] = process.argv.slice(2);
+if (process.platform !== 'win32' || !appArg || !profileArg ||
+    (orbitArg && orbitArg !== '--test-orbit') || extraArgs.length) {
+  throw Error('Run on Windows with an installation folder, a new profile folder, and optional --test-orbit.');
 }
 const app = path.resolve(appArg);
 const profile = path.resolve(profileArg);
@@ -99,20 +100,26 @@ function checkShell(tree, expectedTitles) {
     const base = `http://127.0.0.1:${server.address().port}`;
     // Directly start the bundled browser to keep ownership of the test process.
     // Never attach to the user's existing browser or profile.
-    child = spawn(executable, [
-      '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-      // Keep this shell test independent of background extension workers.
-      '--disable-extensions',
-      '--remote-debugging-port=0', `--user-data-dir=${profile}`, `${base}/one`,
-    ], {stdio: 'ignore', windowsHide: false});
+    const startupLog = path.join(profile, 'startup-test.log');
+    const log = fs.openSync(startupLog, 'w');
+    try {
+      child = spawn(executable, [
+        '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+        // Keep this shell test independent of background extension workers.
+        '--disable-extensions', '--enable-logging=stderr', '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`, `${base}/one`,
+      ], {stdio: ['ignore', log, log], windowsHide: false});
+    } finally {
+      fs.closeSync(log);
+    }
     let spawnError;
     child.on('error', error => { spawnError = error; });
     const port = await until(() => {
       if (spawnError) throw spawnError;
-      if (child.exitCode !== null) throw Error(`Browser exited with ${child.exitCode}`);
+      if (child.exitCode !== null) throw Error(`Browser exited with ${child.exitCode}. Log: ${startupLog}`);
       try { return fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split(/\r?\n/)[0]; }
       catch { return null; }
-    }, 'DevTools startup', 180000);
+    }, `DevTools startup. Log: ${startupLog}`, 180000);
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, {timeout: 90000});
     const context = browser.contexts()[0];
     const first = await until(() => context.pages().find(p => p.url() === `${base}/one`), 'first tab');
@@ -130,6 +137,11 @@ function checkShell(tree, expectedTitles) {
     assert.equal(oneWindow.windowId, twoWindow.windowId, 'Source tabs must share a window');
 
     await second.bringToFront();
+    execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      path.join(__dirname, 'check-native-agent-panel.ps1'),
+      '-BrowserProcessId', String(child.pid), '-WindowTitle', titles.two,
+    ], {stdio: 'inherit', timeout: 120000});
     const [inspector] = await Promise.all([
       context.waitForEvent('page', {timeout: 90000}),
       cdp.send('Target.createTarget', {url: 'chrome://accessibility/', newWindow: true}),
@@ -143,6 +155,17 @@ function checkShell(tree, expectedTitles) {
     const initial = await nativeTree(inspector, titles.two);
     checkShell(initial, [titles.one, titles.two]);
     console.log('Native spatial controls and both panel titles are accessible.');
+
+    // Exercise the native StepOrbit callback (CDP tab activation alone does
+    // not cover it). The helper targets only this isolated browser process.
+    if (orbitArg === '--test-orbit') {
+      execFileSync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, 'check-orbit-selection.ps1'),
+        '-BrowserProcessId', String(child.pid), '-FirstTitle', titles.one,
+        '-SecondTitle', titles.two,
+      ], {stdio: 'inherit', timeout: 200000});
+    }
 
     await first.bringToFront();
     const selected = await nativeTree(inspector, titles.one);

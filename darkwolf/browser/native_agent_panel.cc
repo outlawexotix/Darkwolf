@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -15,19 +16,24 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "darkwolf/browser/agent_credentials.h"
 #include "darkwolf/browser/agent_endpoints.h"
 #include "darkwolf/browser/agent_pairing.h"
 #include "darkwolf/browser/agent_session.h"
+#include "darkwolf/browser/agent_oauth.h"
+#include "darkwolf/browser/chatgpt_models.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "ui/color/color_id.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/gfx/canvas.h"
@@ -203,6 +209,9 @@ class NativeAgentPanel : public views::View {
         views::BoxLayout::Orientation::kVertical))->SetDefaultFlex(1);
     auto* scroll = AddChildView(std::make_unique<views::ScrollView>());
     scroll->SetBackground(views::CreateSolidBackground(kBackground));
+    // Bounded scrolling sizes the contents to the available width and their
+    // preferred height. The panel's flex layout supplies the viewport height.
+    scroll->ClipHeightTo(0, 0);
     auto content = std::make_unique<views::View>();
     content->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
@@ -223,7 +232,8 @@ class NativeAgentPanel : public views::View {
         views::BoxLayout::Orientation::kVertical, gfx::Insets(), 8));
     config_->AddChildView(MakeLabel(u"Provider"));
     provider_ = config_->AddChildView(MakeCombo(
-        Strings({u"OpenAI", u"Gemini", u"Anthropic", u"OpenAI-compatible"})));
+        Strings({u"OpenAI", u"Gemini", u"Anthropic", u"OpenAI-compatible",
+                 u"ChatGPT subscription", u"Gemini (Google sign-in)"})));
     provider_->SetCallback(base::BindRepeating(&NativeAgentPanel::ProviderChanged,
                                                base::Unretained(this)));
     provider_->SetTooltipTextAndAccessibleName(u"Agent provider");
@@ -231,6 +241,10 @@ class NativeAgentPanel : public views::View {
     model_ = config_->AddChildView(MakeField());
     model_->SetPlaceholderText(u"Provider model name");
     model_->SetAccessibleName(u"Provider model name");
+    chatgpt_model_ = config_->AddChildView(MakeCombo());
+    chatgpt_model_->SetTooltipTextAndAccessibleName(u"ChatGPT model");
+    reload_models_ = config_->AddChildView(MakeButton(base::BindRepeating(
+        &NativeAgentPanel::LoadChatGptModels, base::Unretained(this)), u"Reload ChatGPT models"));
     endpoint_label_ = config_->AddChildView(MakeLabel(u"Endpoint"));
     endpoint_ = config_->AddChildView(MakeField());
     endpoint_->SetAccessibleName(u"Provider endpoint");
@@ -244,7 +258,7 @@ class NativeAgentPanel : public views::View {
     local_preset_->SetCallback(base::BindRepeating(
         &NativeAgentPanel::LocalPresetChanged, base::Unretained(this)));
     local_preset_->SetTooltipTextAndAccessibleName(u"Local runtime preset");
-    config_->AddChildView(MakeLabel(u"API key"));
+    key_label_ = config_->AddChildView(MakeLabel(u"API key"));
     key_ = config_->AddChildView(MakeField());
     key_->SetTextInputType(ui::TEXT_INPUT_TYPE_PASSWORD);
     key_->SetPlaceholderText(u"Enter API key");
@@ -252,7 +266,8 @@ class NativeAgentPanel : public views::View {
     saved_ = config_->AddChildView(std::make_unique<views::Checkbox>(
         u"Use saved key"));
     saved_->SetEnabledTextColors(kText);
-    auto* keys = config_->AddChildView(std::make_unique<views::View>());
+    keys_ = config_->AddChildView(std::make_unique<views::View>());
+    auto* keys = keys_.get();
     keys->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
     keys->AddChildView(MakeButton(
@@ -261,6 +276,27 @@ class NativeAgentPanel : public views::View {
     keys->AddChildView(MakeButton(
         base::BindRepeating(&NativeAgentPanel::DeleteKey, base::Unretained(this)),
         u"Remove saved key"));
+    subscription_ = config_->AddChildView(std::make_unique<views::View>());
+    subscription_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
+    subscription_status_ = subscription_->AddChildView(MakeLabel());
+    subscription_status_->SetMultiLine(true);
+    account_ = subscription_->AddChildView(MakeCombo());
+    account_->SetTooltipTextAndAccessibleName(u"ChatGPT account");
+    account_->SetCallback(base::BindRepeating(&NativeAgentPanel::AccountChanged,
+                                              base::Unretained(this)));
+    google_config_ = subscription_->AddChildView(MakeField());
+    google_config_->SetPlaceholderText(u"Absolute path to Google Desktop OAuth JSON");
+    google_config_->SetAccessibleName(u"Google Desktop OAuth client JSON path");
+    google_help_ = subscription_->AddChildView(MakeLabel(
+        u"Google sign-in uses your Cloud project and its API quota or billing."));
+    google_help_->SetMultiLine(true);
+    subscription_button_ = subscription_->AddChildView(MakeButton(
+        base::BindRepeating(&NativeAgentPanel::ToggleSubscription,
+                            base::Unretained(this)), u"Sign in with ChatGPT", true));
+    manage_usage_ = subscription_->AddChildView(MakeButton(base::BindRepeating([] {
+      platform_util::OpenExternal(GURL("https://chatgpt.com/settings/usage"));
+    }), u"Manage ChatGPT usage"));
     config_->AddChildView(MakeLabel(u"Context page (optional)"));
     first_ = config_->AddChildView(MakeCombo());
     first_->SetTooltipTextAndAccessibleName(u"Context page");
@@ -387,6 +423,13 @@ class NativeAgentPanel : public views::View {
       Cancel();
     }
     key_->SetText(u"");
+    if (auth_login_pending_) {
+      auth_.Cancel();
+      auth_login_pending_ = false;
+      signed_in_ = false;
+      subscription_status_->SetText(u"Sign-in canceled.");
+      subscription_button_->SetText(Provider() == "gemini-oauth" ? u"Sign in with Google" : u"Continue with ChatGPT");
+    }
   }
 
   void SyncPins(const std::vector<content::WebContents*>& pinned) {
@@ -422,6 +465,8 @@ class NativeAgentPanel : public views::View {
       case 0: return "openai";
       case 1: return "gemini";
       case 2: return "anthropic";
+      case 4: return "chatgpt-subscription";
+      case 5: return "gemini-oauth";
       default: return "openai-compatible";
     }
   }
@@ -429,8 +474,9 @@ class NativeAgentPanel : public views::View {
   std::string Endpoint() const {
     const auto provider = Provider();
     if (provider == "openai") return "https://api.openai.com/v1/chat/completions";
+    if (provider == "chatgpt-subscription") return "https://api.openai.com/v1/responses";
     if (provider == "anthropic") return "https://api.anthropic.com/v1/messages";
-    if (provider == "gemini") {
+    if (provider == "gemini" || provider == "gemini-oauth") {
       const auto model = Text(model_);
       return IsGeminiModel(model) ? std::string(kGeminiPrefix) + model +
                                      std::string(kGeminiSuffix) : "";
@@ -448,12 +494,270 @@ class NativeAgentPanel : public views::View {
   void ProviderChanged() {
     const auto provider = Provider();
     const bool custom = provider == "openai-compatible";
+    const bool chatgpt = provider == "chatgpt-subscription";
+    const bool google = provider == "gemini-oauth";
+    const bool subscription = chatgpt || google;
+    auth_.Cancel();
+    catalog_auth_.Cancel();
+    models_.reset();
+    model_slugs_.clear();
+    account_ids_.clear();
+    google_project_.clear();
+    oauth_account_.clear();
+    auth_notice_.clear();
+    auth_login_pending_ = false;
+    signed_in_ = false;
+    model_->SetVisible(!chatgpt);
+    chatgpt_model_->SetVisible(chatgpt);
+    reload_models_->SetVisible(chatgpt);
+    reload_models_->SetEnabled(false);
+    chatgpt_model_->SetOwnedModel(Strings({u"Sign in to load models"}));
+    chatgpt_model_->SetEnabled(false);
     endpoint_label_->SetVisible(custom);
     endpoint_->SetVisible(custom);
     local_preset_label_->SetVisible(custom);
     local_preset_->SetVisible(custom);
+    key_label_->SetVisible(!subscription);
+    key_->SetVisible(!subscription);
+    saved_->SetVisible(!subscription);
+    keys_->SetVisible(!subscription);
+    subscription_->SetVisible(subscription);
+    account_->SetVisible(false);
+    google_config_->SetVisible(google);
+    google_config_->SetText(u"");
+    google_help_->SetVisible(google);
+    manage_usage_->SetVisible(chatgpt);
     key_->SetText(u"");
     saved_->SetChecked(false);
+    if (subscription) StartAuth(AgentOAuth::Operation::kStatus);
+  }
+
+  base::FilePath SubscriptionStateDir() const {
+    auto* strip = window_ ? window_->GetTabStripModel() : nullptr;
+    auto* contents = strip ? strip->GetActiveWebContents() : nullptr;
+    if (!contents || contents->GetBrowserContext()->IsOffTheRecord()) return {};
+    return contents->GetBrowserContext()->GetPath().Append(
+        Provider() == "gemini-oauth" ? FILE_PATH_LITERAL("Darkwolf Gemini")
+                                    : FILE_PATH_LITERAL("Darkwolf ChatGPT"));
+  }
+
+  void StartAuth(AgentOAuth::Operation operation, const std::string& account_id = {}) {
+    const bool google = Provider() == "gemini-oauth";
+    catalog_auth_.Cancel();
+    models_.reset();
+    model_slugs_.clear();
+    chatgpt_model_->SetEnabled(false);
+    auth_login_pending_ = operation == AgentOAuth::Operation::kLogin ||
+                          operation == AgentOAuth::Operation::kAdd ||
+                          operation == AgentOAuth::Operation::kSelect;
+    subscription_button_->SetEnabled(auth_login_pending_);
+    subscription_button_->SetText(auth_login_pending_ ? u"Cancel sign-in" :
+        (google ? u"Sign in with Google" : u"Continue with ChatGPT"));
+    subscription_status_->SetText(auth_login_pending_ ? u"Waiting for sign-in…" : u"Checking account…");
+    account_->SetEnabled(false);
+    auto callback = base::BindRepeating(&NativeAgentPanel::OnAuth,
+                                        weak_factory_.GetWeakPtr(), operation);
+    if (google) {
+      const base::FilePath config(base::UTF16ToWide(google_config_->GetText()));
+      auth_.StartGoogle(SubscriptionStateDir(), operation, std::move(callback), config);
+    } else {
+      auth_.Start(SubscriptionStateDir(), operation, std::move(callback), account_id);
+    }
+  }
+
+  void ToggleSubscription() {
+    if (auth_login_pending_) {
+      auth_.Cancel();
+      StartAuth(AgentOAuth::Operation::kStatus);
+      return;
+    }
+    if (!signed_in_ && Provider() == "gemini-oauth" &&
+        !base::FilePath(base::UTF16ToWide(google_config_->GetText())).IsAbsolute()) {
+      subscription_status_->SetText(u"Enter the absolute path to your Google Desktop OAuth client JSON.");
+      return;
+    }
+    StartAuth(signed_in_ ? AgentOAuth::Operation::kLogout : AgentOAuth::Operation::kLogin);
+  }
+
+  void AccountChanged() {
+    const auto index = account_->GetSelectedIndex();
+    if (!index || *index >= account_ids_.size()) return;
+    if (account_ids_[*index].empty()) {
+      StartAuth(AgentOAuth::Operation::kAdd);
+    } else {
+      StartAuth(AgentOAuth::Operation::kSelect, account_ids_[*index]);
+    }
+  }
+
+  void UpdateAccounts(const base::DictValue& result) {
+    const auto* accounts = result.FindList("accounts");
+    const auto* active = result.FindString("active_id");
+    if (!accounts) return;
+    oauth_account_ = active && active->size() <= 200 ? *active : "";
+    std::vector<std::u16string> labels;
+    account_ids_.clear();
+    size_t selected = 0;
+    for (const auto& entry : *accounts) {
+      const auto* account = entry.GetIfDict();
+      const auto* id = account ? account->FindString("id") : nullptr;
+      const auto* email = account ? account->FindString("email") : nullptr;
+      if (!id || id->empty() || id->size() > 200) continue;
+      if (active && *active == *id) selected = account_ids_.size();
+      std::string label = email && !email->empty() ? *email : "ChatGPT account";
+      label += " · " + id->substr(0, 12);
+      if (!account->FindBool("signed_in").value_or(false)) label += " (signed out)";
+      labels.push_back(base::UTF8ToUTF16(label));
+      account_ids_.push_back(*id);
+    }
+    const bool has_accounts = !account_ids_.empty();
+    labels.push_back(u"Add another ChatGPT account…");
+    account_ids_.emplace_back();
+    account_->SetOwnedModel(Strings(std::move(labels)));
+    account_->SetSelectedIndex(selected);
+    account_->SetVisible(has_accounts);
+    account_->SetEnabled(true);
+  }
+
+  void OnAuth(AgentOAuth::Operation operation, base::DictValue result) {
+    const bool google = Provider() == "gemini-oauth";
+    if (!google && Provider() != "chatgpt-subscription") return;
+    if (const auto* address = result.FindString("authorization_url")) {
+      const GURL url(*address);
+      const bool trusted = google ? (url.host() == "accounts.google.com" &&
+                                      url.path() == "/o/oauth2/v2/auth")
+                                  : (url.host() == "auth.openai.com" &&
+                                      url.path() == "/api/accounts/authorize");
+      if ((operation != AgentOAuth::Operation::kLogin && operation != AgentOAuth::Operation::kAdd &&
+           operation != AgentOAuth::Operation::kSelect) ||
+          !url.is_valid() || !url.SchemeIs("https") || !trusted ||
+          url.has_username() || url.has_password() || url.has_port() ||
+          url.has_ref()) {
+        auth_.Cancel();
+        auth_login_pending_ = false;
+        subscription_status_->SetText(u"Unable to start sign-in.");
+        subscription_button_->SetEnabled(true);
+        subscription_button_->SetText(google ? u"Sign in with Google" : u"Continue with ChatGPT");
+        return;
+      }
+      platform_util::OpenExternal(url);
+      return;
+    }
+    auth_login_pending_ = false;
+    const bool ok = result.FindBool("ok").value_or(false);
+    const auto* state = result.FindString("state");
+    signed_in_ = ok && state && *state == "signed_in";
+    if (google) {
+      const auto* project = result.FindString("project_id");
+      const auto* session = result.FindString("session_id");
+      google_project_ = project && IsGoogleProject(*project) ? *project : "";
+      oauth_account_ = session && session->size() <= 200 ? *session : "";
+      signed_in_ = signed_in_ && !google_project_.empty() && !oauth_account_.empty();
+      google_config_->SetVisible(!signed_in_);
+      if (signed_in_) google_config_->SetText(u"");
+    } else {
+      UpdateAccounts(result);
+      if (operation == AgentOAuth::Operation::kStatus || operation == AgentOAuth::Operation::kSelect)
+        signed_in_ = signed_in_ && !oauth_account_.empty();
+    }
+    subscription_button_->SetEnabled(true);
+    subscription_button_->SetText(signed_in_ ? (google ? u"Sign out of Google" : u"Sign out of ChatGPT") :
+        (google ? u"Sign in with Google" : u"Continue with ChatGPT"));
+    account_->SetEnabled(true);
+    if (!ok) {
+      const auto* error = result.FindString("error");
+      subscription_status_->SetText(error && error->size() <= 200
+          ? base::UTF8ToUTF16(*error) : u"Account operation failed. Check sign-in setup and try again.");
+    } else if (operation == AgentOAuth::Operation::kLogout &&
+               !result.FindBool("revoked").value_or(false)) {
+      subscription_status_->SetText(u"Signed out locally. Remote revocation could not be confirmed.");
+    } else {
+      subscription_status_->SetText(signed_in_ ?
+          (google ? u"Google connected · Cloud project " + base::UTF8ToUTF16(google_project_)
+                  : u"Using your ChatGPT plan.") :
+          (google ? u"Enter the path to your Desktop OAuth client JSON to sign in."
+                  : u"Sign in to use an eligible ChatGPT plan."));
+    }
+    if (operation == AgentOAuth::Operation::kStatus && !auth_notice_.empty()) {
+      subscription_status_->SetText(auth_notice_);
+      auth_notice_.clear();
+    }
+    if (!google && !ok && (operation == AgentOAuth::Operation::kLogin ||
+                           operation == AgentOAuth::Operation::kAdd ||
+                           operation == AgentOAuth::Operation::kSelect)) {
+      auth_notice_ = subscription_status_->GetText();
+      StartAuth(AgentOAuth::Operation::kStatus);
+      return;
+    }
+    if (!google && operation == AgentOAuth::Operation::kLogout && ok &&
+        !result.FindBool("revoked").value_or(false)) {
+      auth_notice_ = subscription_status_->GetText();
+    }
+    if (!google && ok) {
+      if (operation == AgentOAuth::Operation::kLogin || operation == AgentOAuth::Operation::kAdd ||
+          operation == AgentOAuth::Operation::kSelect ||
+          operation == AgentOAuth::Operation::kLogout) {
+        StartAuth(AgentOAuth::Operation::kStatus);
+      } else if (signed_in_) {
+        LoadChatGptModels();
+      }
+    }
+  }
+
+  void LoadChatGptModels() {
+    if (Provider() != "chatgpt-subscription" || !signed_in_) return;
+    models_.reset();
+    model_slugs_.clear();
+    chatgpt_model_->SetEnabled(false);
+    reload_models_->SetEnabled(false);
+    chatgpt_model_->SetOwnedModel(Strings({u"Loading ChatGPT models…"}));
+    catalog_auth_.Start(SubscriptionStateDir(), AgentOAuth::Operation::kToken,
+        base::BindRepeating(&NativeAgentPanel::OnCatalogToken, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnCatalogToken(base::DictValue result) {
+    auto* token = result.FindString("access_token");
+    const auto* account = result.FindString("active_id");
+    auto* strip = window_ ? window_->GetTabStripModel() : nullptr;
+    auto* contents = strip ? strip->GetActiveWebContents() : nullptr;
+    if (Provider() != "chatgpt-subscription" || !signed_in_ || !token || !contents ||
+        !account || *account != oauth_account_ ||
+        !result.FindBool("ok").value_or(false) || contents->GetBrowserContext()->IsOffTheRecord()) {
+      if (token) AgentCredentials::Clear(*token);
+      chatgpt_model_->SetOwnedModel(Strings({u"Unable to load models"}));
+      reload_models_->SetEnabled(signed_in_);
+      return;
+    }
+    auto factory = contents->GetBrowserContext()->GetDefaultStoragePartition()
+                       ->GetURLLoaderFactoryForBrowserProcess();
+    models_ = std::make_unique<ChatGptModelsFetcher>(std::move(factory));
+    std::string access_token;
+    access_token.swap(*token);
+    models_->Fetch(std::move(access_token), base::BindOnce(
+        &NativeAgentPanel::OnModels, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnModels(std::vector<ChatGptModel> models) {
+    reload_models_->SetEnabled(signed_in_);
+    std::vector<std::u16string> labels;
+    model_slugs_.clear();
+    for (auto& model : models) {
+      model_slugs_.push_back(std::move(model.slug));
+      labels.push_back(base::UTF8ToUTF16(model.display_name));
+    }
+    if (labels.empty()) {
+      chatgpt_model_->SetOwnedModel(Strings({u"Unable to load models"}));
+      subscription_status_->SetText(u"Could not load ChatGPT models. Try reloading.");
+      return;
+    }
+    chatgpt_model_->SetOwnedModel(Strings(std::move(labels)));
+    chatgpt_model_->SetSelectedIndex(0);
+    chatgpt_model_->SetEnabled(true);
+  }
+
+  std::string SelectedModel() const {
+    if (Provider() != "chatgpt-subscription") return Text(model_);
+    const auto index = chatgpt_model_->GetSelectedIndex();
+    return index && *index < model_slugs_.size() ? model_slugs_[*index] : "";
   }
 
   void LocalPresetChanged() {
@@ -619,6 +923,14 @@ class NativeAgentPanel : public views::View {
   }
 
   void Prepare() {
+    if ((Provider() == "chatgpt-subscription" || Provider() == "gemini-oauth") && !signed_in_) {
+      status_->SetText(u"Sign in before preparing a request.");
+      return;
+    }
+    if (SelectedModel().empty()) {
+      status_->SetText(u"Enter or select a provider model first.");
+      return;
+    }
     auto a = first_->GetSelectedIndex().value_or(0);
     auto b = second_->GetSelectedIndex().value_or(0);
     if ((a && a == b) || a > documents_.size() || b > documents_.size()) {
@@ -647,8 +959,9 @@ class NativeAgentPanel : public views::View {
     open_link_->SetVisible(false);
     status_->SetText(u"Preparing the request for review…");
     session_.PrepareWithHistory(
-        std::move(selected), Provider(), Endpoint(), Text(model_), key,
+        std::move(selected), Provider(), Endpoint(), SelectedModel(), key,
         saved_->GetChecked(), prompt, std::move(history), redact_pii_->GetChecked(),
+        oauth_account_, google_project_,
         base::BindOnce(&NativeAgentPanel::Prepared, weak_factory_.GetWeakPtr()));
     AgentCredentials::Clear(key);
     AgentCredentials::Clear(prompt);
@@ -662,7 +975,9 @@ class NativeAgentPanel : public views::View {
       return;
     }
     review_id_ = id;
-    destination_->SetText(u"Destination\n" + base::UTF8ToUTF16(Endpoint()));
+    destination_->SetText(u"Destination\n" + base::UTF8ToUTF16(Endpoint()) +
+        (Provider() == "gemini-oauth" ? u"\nCloud project: " + base::UTF8ToUTF16(google_project_)
+                                     : u""));
     outbound_->SetText(base::UTF8ToUTF16(body));
     review_->SetVisible(true);
     const size_t pii_count = AgentSession::CountPii(body);
@@ -670,7 +985,7 @@ class NativeAgentPanel : public views::View {
       status_->SetText(u"Warning: " + base::NumberToString16(pii_count) +
                        u" potential PII/secret item(s) detected in request. Review carefully.");
     } else if (redact_pii_->GetChecked()) {
-      status_->SetText(u"PII scan clean. Review the exact request below before sending.");
+      status_->SetText(u"Automatic redaction is enabled. It can miss sensitive data. Review the exact request.");
     } else {
       status_->SetText(u"Review the exact request below before sending.");
     }
@@ -814,6 +1129,9 @@ class NativeAgentPanel : public views::View {
   base::WeakPtr<BrowserWindowInterface> window_;
   AgentSession session_;
   AgentPairing pairing_;
+  AgentOAuth auth_;
+  AgentOAuth catalog_auth_;
+  std::unique_ptr<ChatGptModelsFetcher> models_;
   std::vector<content::WeakDocumentPtr> documents_;
   raw_ptr<views::View> config_ = nullptr;
   raw_ptr<views::View> review_ = nullptr;
@@ -823,8 +1141,19 @@ class NativeAgentPanel : public views::View {
   raw_ptr<views::Combobox> first_ = nullptr;
   raw_ptr<views::Combobox> second_ = nullptr;
   raw_ptr<views::Textfield> model_ = nullptr;
+  raw_ptr<views::Combobox> chatgpt_model_ = nullptr;
+  raw_ptr<views::MdTextButton> reload_models_ = nullptr;
+  raw_ptr<views::Combobox> account_ = nullptr;
+  raw_ptr<views::Textfield> google_config_ = nullptr;
+  raw_ptr<views::Label> google_help_ = nullptr;
+  raw_ptr<views::MdTextButton> manage_usage_ = nullptr;
   raw_ptr<views::Textfield> endpoint_ = nullptr;
   raw_ptr<views::Textfield> key_ = nullptr;
+  raw_ptr<views::Label> key_label_ = nullptr;
+  raw_ptr<views::View> keys_ = nullptr;
+  raw_ptr<views::View> subscription_ = nullptr;
+  raw_ptr<views::Label> subscription_status_ = nullptr;
+  raw_ptr<views::MdTextButton> subscription_button_ = nullptr;
   raw_ptr<views::Checkbox> saved_ = nullptr;
   raw_ptr<views::Checkbox> continue_ = nullptr;
   raw_ptr<views::Checkbox> redact_pii_ = nullptr;
@@ -849,6 +1178,13 @@ class NativeAgentPanel : public views::View {
   std::vector<GURL> links_;
   GURL link_url_;
   bool mcp_paired_ = false;
+  bool auth_login_pending_ = false;
+  bool signed_in_ = false;
+  std::string google_project_;
+  std::string oauth_account_;
+  std::u16string auth_notice_;
+  std::vector<std::string> account_ids_;
+  std::vector<std::string> model_slugs_;
   std::string mcp_proposal_id_;
   std::string mcp_proposal_prompt_;
   std::vector<GURL> mcp_proposal_urls_;

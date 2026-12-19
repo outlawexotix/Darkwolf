@@ -82,6 +82,10 @@ try {
         if (!$?) { throw 'Darkwolf native messaging example build failed.' }
         & "$PSScriptRoot\build-mcp.ps1"
         if (!$?) { throw 'Darkwolf MCP helper build failed.' }
+        & "$PSScriptRoot\build-chatgpt-auth.ps1"
+        if (!$?) { throw 'Darkwolf ChatGPT sign-in helper build failed.' }
+        & "$PSScriptRoot\build-google-auth.ps1"
+        if (!$?) { throw 'Darkwolf Google sign-in helper build failed.' }
         "Darkwolf built at $source\out\DarkwolfNinja\Darkwolf.exe"
     } finally {
         foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key, $old[$key]) }

@@ -1,4 +1,4 @@
 [workspace]
-members = ["darkwolf/agent", "darkwolf/launcher", "darkwolf/updater"]
+members = ["darkwolf/agent", "darkwolf/launcher", "darkwolf/updater", "darkwolf/chatgpt-auth"]
 exclude = ["darkwolf/providers"]
 resolver = "2"

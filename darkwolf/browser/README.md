@@ -27,6 +27,9 @@ interacting with the page.
   history, pre-send PII/secret redaction, multi-link review, provider-scoped
   Gemini keys in Windows Credential Manager, and native **Pair MCP
   (Antigravity)** proposals.
+- Select **ChatGPT subscription** to sign in with an eligible plan and switch
+  accounts. Select **Gemini (Google sign-in)** to connect a Google Cloud Desktop
+  OAuth client. See [Agent authentication](../../docs/AGENT_AUTH.md).
 
 Private, guest, fullscreen and split-view windows use standard Chromium
 controls. Internal pages also use standard controls. The spatial view shows

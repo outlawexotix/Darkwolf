@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 pub mod anthropic;
 pub mod gemini;
 pub mod openai;
+pub mod responses;
 mod stream;
 pub use stream::SseStream;
 
