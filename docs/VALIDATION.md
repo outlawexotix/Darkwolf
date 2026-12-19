@@ -55,8 +55,13 @@ The focused Windows build linked the updated native browser. The launcher
 smoke test opened a loopback page in an isolated profile. The spatial smoke
 test verified native accessibility, tab activation, navigation and orbit
 selection. `scripts/smoke-native-history.cjs` verified two requests against a
-loopback provider, including redaction and conversation history. The full
-Chromium build and installer were not rebuilt for this change.
+loopback provider, including redaction and conversation history.
+
+The 0.3.0 Windows installer compiled successfully and its SHA-256 checksum
+matched. The staged launcher opened a loopback page after applying the same
+sandbox permissions as Setup. One staged run timed out before a successful
+retry. Packaging reused the matching pinned Chromium runtime dependency list.
+The full Chromium build was not repeated.
 
 ## Earlier preview
 
